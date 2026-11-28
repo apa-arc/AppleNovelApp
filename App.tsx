@@ -1312,9 +1312,11 @@ export default function App() {
 
   const openOnlineChapter = async (chapter: NovelChapter) => {
     const sourceId = selectedSourceId || selectedBook?.onlineSourceId;
-    const summary = selectedSearchNovel?.sources.find((item) => item.summary.sourceId === sourceId)?.summary || selectedBook?.onlineSummary;
+    const selectedNovelMatchesBook = !selectedBook || selectedSearchNovel?.id === getOnlineBookId(selectedBook.title, selectedBook.author);
+    const activeSearchNovel = selectedNovelMatchesBook ? selectedSearchNovel : null;
+    const summary = activeSearchNovel?.sources.find((item) => item.summary.sourceId === sourceId)?.summary || selectedBook?.onlineSummary;
     if (!sourceId || !summary) return;
-    const activeNovel: SearchNovelGroup = selectedSearchNovel || {
+    const activeNovel: SearchNovelGroup = activeSearchNovel || {
       id: getOnlineBookId(summary.title, summary.author),
       title: summary.title,
       author: summary.author,
