@@ -29,6 +29,8 @@ import {
 import {
   AppState,
   SafeAreaView,
+  KeyboardAvoidingView,
+  Platform,
   View,
   Text,
   TextInput,
@@ -228,6 +230,11 @@ export default function App() {
   const [ttsDefaultVoiceId, setTtsDefaultVoiceId] = useState(3);
   const [ttsSpeakerMap, setTtsSpeakerMap] = useState<Record<string, number>>({});
   const [geminiTtsConfigured, setGeminiTtsConfigured] = useState(false);
+  const [geminiKeyModalVisible, setGeminiKeyModalVisible] = useState(false);
+  const [geminiKeyDraft, setGeminiKeyDraft] = useState("");
+  const [geminiKeySaving, setGeminiKeySaving] = useState(false);
+  const geminiKeyAfterSaveRef = useRef<(() => void) | null>(null);
+  const ttsSleepTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [ttsAutoNextChapter, setTtsAutoNextChapter] = useState(true);
   const ttsFloatingPosition = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
   const ttsFloatingPositionRef = useRef({ x: 0, y: 0 });
@@ -1906,29 +1913,40 @@ export default function App() {
       return currentId;
     };
     const configureGeminiTts = (afterSave?: () => void) => {
-      Alert.prompt(
-        "连接 Gemini 在线听书",
-        "粘贴 Google AI Studio 的 Gemini API Key。密钥只保存在这台 iPhone 的安全钥匙串中，不会写入订阅源或 GitHub。",
-        async (value) => {
-          const key = value?.trim();
-          if (!key) return;
-          try {
-            // Keep the user's Gemini credential in this device's iOS Keychain.
-            // OTA updates do not touch this Keychain item.
-            await SecureStore.setItemAsync(
-              GEMINI_TTS_API_KEY_STORAGE_KEY,
-              key,
-              { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY },
-            );
-            setGeminiTtsConfigured(true);
-            setTtsMessage("Gemini 已连接，可以开始在线多角色朗读");
-            afterSave?.();
-          } catch {
-            Alert.alert("Gemini 设置", "无法安全保存 API Key，请稍后重试。");
-          }
-        },
-        "secure-text",
-      );
+      geminiKeyAfterSaveRef.current = afterSave || null;
+      setGeminiKeyDraft("");
+      setGeminiKeyModalVisible(true);
+    };
+    const saveGeminiTtsKey = async () => {
+      const key = geminiKeyDraft.trim();
+      if (!key || geminiKeySaving) return;
+      setGeminiKeySaving(true);
+      try {
+        await SecureStore.setItemAsync(
+          GEMINI_TTS_API_KEY_STORAGE_KEY,
+          key,
+          { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY },
+        );
+        setGeminiTtsConfigured(true);
+        setGeminiKeyModalVisible(false);
+        setGeminiKeyDraft("");
+        setTtsMessage("Gemini 已连接，可以开始在线多角色朗读");
+        const afterSave = geminiKeyAfterSaveRef.current;
+        geminiKeyAfterSaveRef.current = null;
+        afterSave?.();
+      } catch {
+        Alert.alert("Gemini 设置", "无法安全保存 API Key，请稍后重试。");
+      } finally {
+        setGeminiKeySaving(false);
+      }
+    };
+    const scheduleTtsSleepTimer = () => {
+      Alert.alert("定时关闭", "选择停止听书的时间", [
+        { text: "15 分钟", onPress: () => { if (ttsSleepTimerRef.current) clearTimeout(ttsSleepTimerRef.current); ttsSleepTimerRef.current = setTimeout(() => { void stopGeminiTts(); }, 15 * 60 * 1000); } },
+        { text: "30 分钟", onPress: () => { if (ttsSleepTimerRef.current) clearTimeout(ttsSleepTimerRef.current); ttsSleepTimerRef.current = setTimeout(() => { void stopGeminiTts(); }, 30 * 60 * 1000); } },
+        { text: "60 分钟", onPress: () => { if (ttsSleepTimerRef.current) clearTimeout(ttsSleepTimerRef.current); ttsSleepTimerRef.current = setTimeout(() => { void stopGeminiTts(); }, 60 * 60 * 1000); } },
+        { text: "取消定时", style: "cancel", onPress: () => { if (ttsSleepTimerRef.current) clearTimeout(ttsSleepTimerRef.current); ttsSleepTimerRef.current = null; } },
+      ]);
     };
     const startGeminiTts = async () => {
       ttsAutoAdvanceReadyRef.current = false;
@@ -2001,7 +2019,7 @@ export default function App() {
         };
 
         setTtsMessage(`Gemini 正在生成语音 · ${batches.length} 段`);
-        const initialCount = Math.min(2, batches.length);
+        const initialCount = Math.min(1, batches.length);
         const initialTracks = [];
         for (let index = 0; index < initialCount; index += 1) {
           if (generationId !== ttsGenerationIdRef.current) return;
@@ -2020,17 +2038,18 @@ export default function App() {
         controller.setSpeed(ttsSpeed);
         setTtsMessage(`已识别 ${Object.keys(speakerMap).length} 位角色，Gemini 正在准备后续语音`);
 
-        for (let index = initialCount; index < batches.length; index += 1) {
+        for (let offset = initialCount; offset < batches.length; offset += 2) {
           if (generationId !== ttsGenerationIdRef.current) return;
-          const uri = await generateBatch(batches[index]);
+          const indices = [offset, offset + 1].filter((index) => index < batches.length);
+          const uris = await Promise.all(indices.map((index) => generateBatch(batches[index])));
           if (generationId !== ttsGenerationIdRef.current) return;
-          controller.append([{
+          controller.append(uris.map((uri, position) => ({
             uri,
             bookTitle: currentBook.title,
             chapterTitle: activeChapter.title,
-            segmentIndex: index,
-          }]);
-          setTtsProgress(Math.round(((index + 1) / batches.length) * 100));
+            segmentIndex: indices[position],
+          })));
+          setTtsProgress(Math.round(((offset + indices.length) / batches.length) * 100));
         }
         if (generationId === ttsGenerationIdRef.current) {
           ttsAutoAdvanceReadyRef.current = true;
