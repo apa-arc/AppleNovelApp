@@ -234,6 +234,7 @@ export default function App() {
   const [geminiKeyDraft, setGeminiKeyDraft] = useState("");
   const [geminiKeySaving, setGeminiKeySaving] = useState(false);
   const geminiKeyAfterSaveRef = useRef<(() => void) | null>(null);
+  const geminiKeyInputRef = useRef<any>(null);
   const ttsSleepTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [ttsAutoNextChapter, setTtsAutoNextChapter] = useState(true);
   const ttsFloatingPosition = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
@@ -2648,6 +2649,7 @@ export default function App() {
           transparent
           animationType="fade"
           presentationStyle="overFullScreen"
+          onShow={() => geminiKeyInputRef.current?.focus()}
           onRequestClose={() => { setGeminiKeyModalVisible(false); geminiKeyAfterSaveRef.current = null; }}
         >
           <KeyboardAvoidingView
@@ -2658,6 +2660,7 @@ export default function App() {
               <Text style={{ color: "#30362D", fontSize: 19, fontWeight: "800" }}>连接 Gemini 在线听书</Text>
               <Text style={{ color: "#68705F", fontSize: 13, lineHeight: 20 }}>粘贴 Google AI Studio Gemini API Key。密钥只保存在这台 iPhone 的安全钥匙串中，不会写入订阅源或 GitHub。</Text>
               <TextInput
+                ref={geminiKeyInputRef}
                 value={geminiKeyDraft}
                 onChangeText={setGeminiKeyDraft}
                 placeholder="粘贴 Gemini API Key"
@@ -2670,7 +2673,6 @@ export default function App() {
                 returnKeyType="done"
                 onSubmitEditing={() => void saveGeminiTtsKey()}
                 selectTextOnFocus={false}
-                autoFocus
                 style={{ minHeight: 48, borderWidth: 1, borderColor: "#C9D0C2", borderRadius: 12, paddingHorizontal: 13, color: "#30362D", backgroundColor: "#FFFFFF", fontSize: 14 }}
               />
               <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 10 }}>
