@@ -1666,7 +1666,9 @@ export default function App() {
     try {
       for (const source of candidates) {
         try {
+          const searchStartedAt = Date.now();
           const page = await searchNovelSource(source, book.title, getSourceClient(source), controller.signal);
+          const latencyMs = Date.now() - searchStartedAt;
           const normalizedTitle = normalizeNovelTitle(book.title);
           const match = page.items.find((item) => normalizeNovelTitle(item.title) === normalizedTitle)
             || page.items.find((item) => normalizeNovelTitle(item.title).includes(normalizedTitle));
@@ -1687,7 +1689,7 @@ export default function App() {
             author: match.author,
             description: match.description,
             coverUrl: detail?.coverUrl || match.coverUrl,
-            sources: [{ summary: match, latencyMs: page.latencyMs }],
+            sources: [{ summary: match, latencyMs }],
           };
           cancelTtsForChapterSwitch();
           if (shouldResumeTts) {
@@ -2600,21 +2602,23 @@ export default function App() {
                 <Text style={{ color: "#9BA796", fontSize: 11 }}>{formatTtsTime(ttsPlaybackState.duration)}</Text>
               </View>
               {ttsGenerating && <View style={{ width: "100%", marginTop: 12 }}><View style={{ height: 3, backgroundColor: "#3A4438", borderRadius: 3, overflow: "hidden" }}><View style={{ height: 3, width: `${Math.max(2, ttsProgress)}%`, backgroundColor: "#A7C18F" }} /></View><Text style={{ color: "#AEB9A8", fontSize: 11, marginTop: 6 }}>{ttsMessage || "正在生成语音…"}</Text></View>}
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-around", width: "100%", marginTop: 30 }}>
-                <Pressable onPress={() => void getAudioPlaybackController().previous()}><Text style={{ color: "#E5EADF", fontSize: 25 }}>|◀</Text></Pressable>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", width: "100%", marginTop: 30 }}>
+                <Pressable onPress={() => void getAudioPlaybackController().seekTo(Math.max(0, ttsPlaybackState.currentTime - 15))}><Text style={{ color: "#E5EADF", fontSize: 13 }}>↶ 15秒</Text></Pressable>
+                <Pressable disabled={activeChapterIndex <= 0} onPress={() => changeChapter(-1)}><Text style={{ color: activeChapterIndex <= 0 ? "#657060" : "#E5EADF", fontSize: 22 }}>|◀</Text></Pressable>
                 <Pressable onPress={() => void toggleGeminiTts()} style={{ width: 70, height: 70, borderRadius: 35, backgroundColor: "#A7C18F", alignItems: "center", justifyContent: "center" }}><Text style={{ color: "#1D261B", fontSize: 29, fontWeight: "800" }}>{ttsPlaybackState.playing ? "Ⅱ" : "▶"}</Text></Pressable>
-                <Pressable onPress={() => void getAudioPlaybackController().next()}><Text style={{ color: "#E5EADF", fontSize: 25 }}>▶|</Text></Pressable>
+                <Pressable disabled={activeChapterIndex >= activeChapterCount - 1} onPress={() => changeChapter(1)}><Text style={{ color: activeChapterIndex >= activeChapterCount - 1 ? "#657060" : "#E5EADF", fontSize: 22 }}>▶|</Text></Pressable>
+                <Pressable onPress={() => void getAudioPlaybackController().seekTo(ttsPlaybackState.currentTime + 15)}><Text style={{ color: "#E5EADF", fontSize: 13 }}>15秒 ↷</Text></Pressable>
               </View>
-              <View style={{ flexDirection: "row", justifyContent: "center", gap: 10, marginTop: 30, flexWrap: "wrap" }}>
-                {[0.8, 1, 1.2, 1.5, 1.8, 2].map((speed) => (
-                  <Pressable key={speed} onPress={() => { setTtsSpeed(speed); getAudioPlaybackController().setSpeed(speed); }} style={{ paddingHorizontal: 13, paddingVertical: 8, borderRadius: 18, backgroundColor: ttsSpeed === speed ? "#A7C18F" : "#303A30" }}>
-                    <Text style={{ color: ttsSpeed === speed ? "#1D261B" : "#D8E0D2", fontSize: 12, fontWeight: "700" }}>{speed}×</Text>
-                  </Pressable>
-                ))}
-              </View>
-              <View style={{ width: "100%", flexDirection: "row", justifyContent: "space-between", marginTop: 28 }}>
-                <Pressable onPress={() => { setTtsFullScreenOpen(false); changeChapter(-1); }} disabled={activeChapterIndex <= 0}><Text style={{ color: activeChapterIndex <= 0 ? "#657060" : "#C9D4C0", fontSize: 13 }}>上一章</Text></Pressable>
-                <Pressable onPress={() => { setTtsFullScreenOpen(false); changeChapter(1); }} disabled={activeChapterIndex >= activeChapterCount - 1}><Text style={{ color: activeChapterIndex >= activeChapterCount - 1 ? "#657060" : "#C9D4C0", fontSize: 13 }}>下一章</Text></Pressable>
+              <View style={{ width: "100%", flexDirection: "row", justifyContent: "space-between", marginTop: 28, paddingHorizontal: 4 }}>
+                <Pressable onPress={() => { setTtsFullScreenOpen(false); setShowCatalog(true); }}><Text style={{ color: "#C9D4C0", fontSize: 13 }}>目录</Text></Pressable>
+                <Pressable onPress={scheduleTtsSleepTimer}><Text style={{ color: "#C9D4C0", fontSize: 13 }}>定时</Text></Pressable>
+                <Pressable onPress={() => void cycleDefaultVoice()}><Text style={{ color: "#C9D4C0", fontSize: 13 }}>音色 · {voiceLabel(ttsDefaultVoiceId)}</Text></Pressable>
+                <Pressable onPress={() => {
+                  const speeds = [0.8, 1, 1.2, 1.5, 1.8, 2];
+                  const nextSpeed = speeds[(speeds.indexOf(ttsSpeed) + 1) % speeds.length];
+                  setTtsSpeed(nextSpeed);
+                  getAudioPlaybackController().setSpeed(nextSpeed);
+                }}><Text style={{ color: "#C9D4C0", fontSize: 13 }}>语速 · {ttsSpeed}×</Text></Pressable>
               </View>
               <View style={{ width: "100%", borderTopWidth: 1, borderTopColor: "#384137", marginTop: 26, paddingTop: 16 }}>
                 <Text style={{ color: "#DCE4D6", fontSize: 13, fontWeight: "700", marginBottom: 12 }}>角色音色</Text>
@@ -2630,6 +2634,47 @@ export default function App() {
               </View>
             </ScrollView>
           </SafeAreaView>
+        </Modal>
+        <Modal
+          visible={geminiKeyModalVisible}
+          transparent
+          animationType="fade"
+          presentationStyle="overFullScreen"
+          onRequestClose={() => { setGeminiKeyModalVisible(false); geminiKeyAfterSaveRef.current = null; }}
+        >
+          <KeyboardAvoidingView
+            behavior={Platform.OS === "ios" ? "padding" : undefined}
+            style={{ flex: 1, justifyContent: "center", paddingHorizontal: 24, backgroundColor: "rgba(0,0,0,0.58)" }}
+          >
+            <View style={{ backgroundColor: "#F8F7F3", borderRadius: 20, padding: 22, gap: 14 }}>
+              <Text style={{ color: "#30362D", fontSize: 19, fontWeight: "800" }}>连接 Gemini 在线听书</Text>
+              <Text style={{ color: "#68705F", fontSize: 13, lineHeight: 20 }}>粘贴 Google AI Studio Gemini API Key。密钥只保存在这台 iPhone 的安全钥匙串中，不会写入订阅源或 GitHub。</Text>
+              <TextInput
+                value={geminiKeyDraft}
+                onChangeText={setGeminiKeyDraft}
+                placeholder="粘贴 Gemini API Key"
+                placeholderTextColor="#92978C"
+                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                spellCheck={false}
+                keyboardType="default"
+                returnKeyType="done"
+                onSubmitEditing={() => void saveGeminiTtsKey()}
+                selectTextOnFocus={false}
+                autoFocus
+                style={{ minHeight: 48, borderWidth: 1, borderColor: "#C9D0C2", borderRadius: 12, paddingHorizontal: 13, color: "#30362D", backgroundColor: "#FFFFFF", fontSize: 14 }}
+              />
+              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 10 }}>
+                <Pressable onPress={() => { setGeminiKeyModalVisible(false); geminiKeyAfterSaveRef.current = null; }} style={{ paddingHorizontal: 16, paddingVertical: 11 }}>
+                  <Text style={{ color: "#68705F", fontWeight: "700" }}>取消</Text>
+                </Pressable>
+                <Pressable disabled={!geminiKeyDraft.trim() || geminiKeySaving} onPress={() => void saveGeminiTtsKey()} style={{ paddingHorizontal: 18, paddingVertical: 11, borderRadius: 12, backgroundColor: !geminiKeyDraft.trim() || geminiKeySaving ? "#AAB2A2" : "#65745D" }}>
+                  <Text style={{ color: "#FFFFFF", fontWeight: "800" }}>{geminiKeySaving ? "保存中…" : "连接并保存"}</Text>
+                </Pressable>
+              </View>
+            </View>
+          </KeyboardAvoidingView>
         </Modal>
       </SafeAreaView>
     );
