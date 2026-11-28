@@ -1677,7 +1677,10 @@ export default function App() {
           const match = page.items.find((item) => normalizeNovelTitle(item.title) === normalizedTitle)
             || page.items.find((item) => normalizeNovelTitle(item.title).includes(normalizedTitle));
           if (!match) continue;
-          const chapters = await fetchNovelChapterList(source, match, getSourceClient(source));
+          const [chapters, detail] = await Promise.all([
+            fetchNovelChapterList(source, match, getSourceClient(source)),
+            fetchNovelDetail(source, match, getSourceClient(source)).catch(() => null),
+          ]);
           if (!chapters.length) throw new Error("该源没有返回章节目录");
           const oldChapterIndex = onlineReading ? onlineChapterIndex : book.chapterIndex || 0;
           const matchedIndex = previousChapterTitle
@@ -1686,7 +1689,6 @@ export default function App() {
           const targetIndex = matchedIndex >= 0 ? matchedIndex : Math.min(Math.max(0, oldChapterIndex), chapters.length - 1);
           const chapter = chapters[targetIndex];
           const content = await fetchNovelChapterContent(source, chapter, getSourceClient(source));
-          const detail = await fetchNovelDetail(source, match, getSourceClient(source)).catch(() => null);
           const group: SearchNovelGroup = {
             id: getOnlineBookId(match.title, match.author),
             title: match.title,
@@ -2208,6 +2210,8 @@ export default function App() {
       ttsAutoResumeRef.current = false;
       ttsAutoResumeChapterRef.current = null;
       ttsAutoAdvanceReadyRef.current = false;
+      if (ttsSleepTimerRef.current) clearTimeout(ttsSleepTimerRef.current);
+      ttsSleepTimerRef.current = null;
       ttsGenerationIdRef.current += 1;
       ttsRequestControllerRef.current?.abort();
       ttsRequestControllerRef.current = null;
@@ -2611,7 +2615,7 @@ export default function App() {
                 <Pressable disabled={activeChapterIndex <= 0} onPress={() => changeChapter(-1)}><Text style={{ color: activeChapterIndex <= 0 ? "#657060" : "#E5EADF", fontSize: 22 }}>|◀</Text></Pressable>
                 <Pressable onPress={() => void toggleGeminiTts()} style={{ width: 70, height: 70, borderRadius: 35, backgroundColor: "#A7C18F", alignItems: "center", justifyContent: "center" }}><Text style={{ color: "#1D261B", fontSize: 29, fontWeight: "800" }}>{ttsPlaybackState.playing ? "Ⅱ" : "▶"}</Text></Pressable>
                 <Pressable disabled={activeChapterIndex >= activeChapterCount - 1} onPress={() => changeChapter(1)}><Text style={{ color: activeChapterIndex >= activeChapterCount - 1 ? "#657060" : "#E5EADF", fontSize: 22 }}>▶|</Text></Pressable>
-                <Pressable onPress={() => void getAudioPlaybackController().seekTo(ttsPlaybackState.currentTime + 15)}><Text style={{ color: "#E5EADF", fontSize: 13 }}>15秒 ↷</Text></Pressable>
+                <Pressable onPress={() => void getAudioPlaybackController().seekTo(Math.min(ttsPlaybackState.duration || ttsPlaybackState.currentTime + 15, ttsPlaybackState.currentTime + 15))}><Text style={{ color: "#E5EADF", fontSize: 13 }}>15秒 ↷</Text></Pressable>
               </View>
               <View style={{ width: "100%", flexDirection: "row", justifyContent: "space-between", marginTop: 28, paddingHorizontal: 4 }}>
                 <Pressable onPress={() => { setTtsFullScreenOpen(false); setShowCatalog(true); }}><Text style={{ color: "#C9D4C0", fontSize: 13 }}>目录</Text></Pressable>
