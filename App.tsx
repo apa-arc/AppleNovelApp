@@ -1304,6 +1304,8 @@ export default function App() {
 
   const cancelTtsForChapterSwitch = () => {
     ttsGenerationIdRef.current += 1;
+    ttsRequestControllerRef.current?.abort();
+    ttsRequestControllerRef.current = null;
     setTtsGenerating(false);
     getAudioPlaybackController().clearQueue();
     ttsBookIdRef.current = null;
