@@ -1913,7 +1913,13 @@ export default function App() {
           const key = value?.trim();
           if (!key) return;
           try {
-            await SecureStore.setItemAsync(GEMINI_TTS_API_KEY_STORAGE_KEY, key);
+            // Keep the user's Gemini credential in this device's iOS Keychain.
+            // OTA updates do not touch this Keychain item.
+            await SecureStore.setItemAsync(
+              GEMINI_TTS_API_KEY_STORAGE_KEY,
+              key,
+              { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY },
+            );
             setGeminiTtsConfigured(true);
             setTtsMessage("Gemini 已连接，可以开始在线多角色朗读");
             afterSave?.();
