@@ -1,5 +1,6 @@
 name: Publish OTA update
 # v1.2.0 production OTA trigger
+# Gemini Key persistence OTA trigger
 
 on:
   push:
