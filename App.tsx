@@ -1270,7 +1270,7 @@ export default function App() {
         onlineSourceId: source.id,
         onlineSourceName: source.name,
         onlineSummary: option.summary,
-        onlineChapters: loadedChapters,
+        onlineChapters: chapterList,
         onlineChapterId: existing?.onlineChapterId,
       };
       return existing ? current.map((book) => book.id === id ? nextBook : book) : [nextBook, ...current];
@@ -1311,11 +1311,23 @@ export default function App() {
   };
 
   const openOnlineChapter = async (chapter: NovelChapter) => {
-    if (!selectedSearchNovel || !selectedSourceId) return;
+    const sourceId = selectedSourceId || selectedBook?.onlineSourceId;
+    const summary = selectedSearchNovel?.sources.find((item) => item.summary.sourceId === sourceId)?.summary || selectedBook?.onlineSummary;
+    if (!sourceId || !summary) return;
+    const activeNovel: SearchNovelGroup = selectedSearchNovel || {
+      id: getOnlineBookId(summary.title, summary.author),
+      title: summary.title,
+      author: summary.author,
+      description: summary.description,
+      coverUrl: summary.coverUrl,
+      sources: [{ summary, latencyMs: 0 }],
+    };
+    const chapterList = loadedChapters.length ? loadedChapters : selectedBook?.onlineChapters || [];
+    if (!loadedChapters.length && chapterList.length) setLoadedChapters(chapterList);
     const requestId = ++chapterContentRequestIdRef.current;
     cancelTtsForChapterSwitch();
-    const source = sources.find((item) => item.id === selectedSourceId);
-    const option = selectedSearchNovel.sources.find((item) => item.summary.sourceId === selectedSourceId);
+    const source = sources.find((item) => item.id === sourceId);
+    const option = { summary, latencyMs: 0 };
     if (!source || !source.enabled || !option) {
       setLoadingOnlineChapter(false);
       setCatalogMessage("所选书源已不可用，请重新选择书源。");
@@ -1325,11 +1337,11 @@ export default function App() {
     setLoadingOnlineChapter(true);
     setCatalogMessage("");
     try {
-      const novelCacheId = selectedSearchNovel.id;
+      const novelCacheId = activeNovel.id;
       const fetchChapter = (target: NovelChapter) => fetchNovelChapterContent(source, target, getSourceClient(source));
       const result = await getOrFetchChapterContent(novelCacheId, chapter.id, () => fetchChapter(chapter));
       if (requestId !== chapterContentRequestIdRef.current) return;
-      void prefetchNextChapters(novelCacheId, loadedChapters, chapter.index, fetchChapter, 5);
+      void prefetchNextChapters(novelCacheId, chapterList, chapter.index, fetchChapter, 5);
       setOnlineChapterIndex(chapter.index);
       setReaderParagraphIndex(0);
       restoreReaderPositionRef.current = true;
@@ -1346,7 +1358,7 @@ export default function App() {
         author: option.summary.author,
         description: option.summary.description,
         category: option.summary.category || "网络小说",
-        progress: Math.round((chapter.index / Math.max(1, loadedChapters.length)) * 100),
+        progress: Math.round((chapter.index / Math.max(1, chapterList.length)) * 100),
         color: "#E5E9DF",
         coverUrl: loadedNovelDetail?.coverUrl || option.summary.coverUrl,
         cachedCoverUri: selectedSearchNovel?.cachedCoverUri,
@@ -1357,14 +1369,14 @@ export default function App() {
         onlineSourceId: source.id,
         onlineSourceName: source.name,
         onlineSummary: option.summary,
-        onlineChapters: loadedChapters,
+        onlineChapters: chapterList,
         onlineChapterId: chapter.id,
       };
       setSelectedBook(readingBook);
-      recordReading(readingBook, chapter.title, chapter.index, Math.round(((chapter.index + 1) / Math.max(1, loadedChapters.length)) * 100));
+      recordReading(readingBook, chapter.title, chapter.index, Math.round(((chapter.index + 1) / Math.max(1, chapterList.length)) * 100));
       setBooks((current) => current.map((book) => book.id !== onlineBookId ? book : ({
         ...book,
-        progress: Math.round(((chapter.index + 1) / Math.max(1, loadedChapters.length)) * 100),
+        progress: Math.round(((chapter.index + 1) / Math.max(1, chapterList.length)) * 100),
         lastChapter: chapter.title,
         chapterIndex: chapter.index,
         readerParagraphIndex: 0,
@@ -1373,7 +1385,7 @@ export default function App() {
         onlineSummary: option.summary,
         coverUrl: book.coverUrl || loadedNovelDetail?.coverUrl || option.summary.coverUrl,
         coverCandidates: [...new Set([...(book.coverCandidates || []), loadedNovelDetail?.coverUrl, option.summary.coverUrl].filter((url): url is string => !!url))],
-        onlineChapters: loadedChapters,
+        onlineChapters: chapterList,
         onlineChapterId: chapter.id,
       })));
       setShowCatalog(false);
@@ -1614,21 +1626,26 @@ export default function App() {
 
   const changeChapter = (delta: number) => {
     if (!selectedBook) return;
+    const activeIndex = onlineReading ? onlineChapterIndex : chapterIndex;
+    const chapterCount = onlineReading ? (loadedChapters.length || selectedBook.onlineChapters?.length || 0) : localReading ? localChapters.length : SAMPLE_CHAPTERS.length;
+    const next = activeIndex + delta;
+    if (next < 0 || next >= chapterCount) return;
+    const shouldResumeTts = ttsPlaybackState.playing || ttsGenerating;
+    if (shouldResumeTts) {
+      ttsAutoResumeRef.current = true;
+      ttsAutoResumeChapterRef.current = next;
+    }
     if (onlineReading) {
-      const nextOnline = onlineChapterIndex + delta;
-      const chapter = loadedChapters[nextOnline];
+      const chapters = loadedChapters.length ? loadedChapters : selectedBook.onlineChapters || [];
+      const chapter = chapters[next];
       if (chapter) void openOnlineChapter(chapter);
       return;
     }
-    const next = chapterIndex + delta;
     if (localReading) {
-      if (next >= 0 && next < localChapters.length) {
-        cancelTtsForChapterSwitch();
-        saveReadingPosition(selectedBook.id, next);
-      }
+      cancelTtsForChapterSwitch();
+      saveReadingPosition(selectedBook.id, next);
       return;
     }
-    if (next < 0 || next >= SAMPLE_CHAPTERS.length) return;
     cancelTtsForChapterSwitch();
     saveReadingPosition(selectedBook.id, next);
     setShowCatalog(false);
