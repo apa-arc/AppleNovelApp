@@ -1270,7 +1270,7 @@ export default function App() {
         onlineSourceId: source.id,
         onlineSourceName: source.name,
         onlineSummary: option.summary,
-        onlineChapters: chapterList,
+        onlineChapters: loadedChapters,
         onlineChapterId: existing?.onlineChapterId,
       };
       return existing ? current.map((book) => book.id === id ? nextBook : book) : [nextBook, ...current];
