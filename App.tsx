@@ -1651,6 +1651,97 @@ export default function App() {
     setShowCatalog(false);
   };
 
+  const scanCurrentBookSource = async (book: Book) => {
+    const candidates = rankSourcesByPerformance(sources.filter((source) => source.enabled), searchSourceMetrics);
+    if (!candidates.length) {
+      Alert.alert("没有可用书源", "请先在「源」页面启用订阅源。");
+      return;
+    }
+    const previousChapterTitle = onlineReading ? onlineChapterTitle : book.lastChapter || "";
+    const shouldResumeTts = ttsPlaybackState.playing || ttsGenerating;
+    const controller = new AbortController();
+    setCheckingSubscription(true);
+    setTtsMessage("正在扫描当前小说的可用书源…");
+    let lastError = "没有书源返回匹配的小说。";
+    try {
+      for (const source of candidates) {
+        try {
+          const page = await searchNovelSource(source, book.title, getSourceClient(source), controller.signal);
+          const normalizedTitle = normalizeNovelTitle(book.title);
+          const match = page.items.find((item) => normalizeNovelTitle(item.title) === normalizedTitle)
+            || page.items.find((item) => normalizeNovelTitle(item.title).includes(normalizedTitle));
+          if (!match) continue;
+          const chapters = await fetchNovelChapterList(source, match, getSourceClient(source));
+          if (!chapters.length) throw new Error("该源没有返回章节目录");
+          const oldChapterIndex = onlineReading ? onlineChapterIndex : book.chapterIndex || 0;
+          const matchedIndex = previousChapterTitle
+            ? chapters.findIndex((item) => normalizeNovelTitle(item.title) === normalizeNovelTitle(previousChapterTitle))
+            : -1;
+          const targetIndex = matchedIndex >= 0 ? matchedIndex : Math.min(Math.max(0, oldChapterIndex), chapters.length - 1);
+          const chapter = chapters[targetIndex];
+          const content = await fetchNovelChapterContent(source, chapter, getSourceClient(source));
+          const detail = await fetchNovelDetail(source, match, getSourceClient(source)).catch(() => null);
+          const group: SearchNovelGroup = {
+            id: getOnlineBookId(match.title, match.author),
+            title: match.title,
+            author: match.author,
+            description: match.description,
+            coverUrl: detail?.coverUrl || match.coverUrl,
+            sources: [{ summary: match, latencyMs: page.latencyMs }],
+          };
+          cancelTtsForChapterSwitch();
+          if (shouldResumeTts) {
+            ttsAutoResumeRef.current = true;
+            ttsAutoResumeChapterRef.current = targetIndex;
+          }
+          const updatedBook: Book = {
+            ...book,
+            title: match.title,
+            author: match.author,
+            description: match.description,
+            onlineSourceId: source.id,
+            onlineSourceName: source.name,
+            onlineSummary: match,
+            onlineChapters: chapters,
+            onlineChapterId: chapter.id,
+            chapterIndex: targetIndex,
+            lastChapter: chapter.title,
+            coverUrl: book.coverUrl || detail?.coverUrl || match.coverUrl,
+            coverCandidates: [...new Set([...(book.coverCandidates || []), detail?.coverUrl, match.coverUrl].filter((url): url is string => !!url))],
+            progress: Math.round(((targetIndex + 1) / chapters.length) * 100),
+          };
+          setSelectedSearchNovel(group);
+          setSelectedSourceId(source.id);
+          setLoadedNovelDetail(detail);
+          setLoadedChapters(chapters);
+          setOnlineChapterIndex(targetIndex);
+          setOnlineChapterTitle(content.title || chapter.title);
+          setOnlineChapterContent(content.content);
+          setOnlineReading(true);
+          setLocalReading(false);
+          setLocalChapters([]);
+          setReaderParagraphIndex(0);
+          setReaderContentHeight(0);
+          restoreReaderPositionRef.current = true;
+          setSelectedBook(updatedBook);
+          setBooks((current) => current.some((item) => item.id === updatedBook.id)
+            ? current.map((item) => item.id === updatedBook.id ? updatedBook : item)
+            : [...current, updatedBook]);
+          recordReading(updatedBook, chapter.title, targetIndex, updatedBook.progress);
+          setShowCatalog(false);
+          setTtsMessage("已自动保存书源：" + source.name + "，阅读与听书已同步到 " + chapter.title);
+          return;
+        } catch (error) {
+          lastError = error instanceof Error ? error.message : String(error);
+        }
+      }
+      Alert.alert("书源扫描未完成", lastError);
+      setTtsMessage("未找到可切换的可用书源");
+    } finally {
+      setCheckingSubscription(false);
+    }
+  };
+
   useEffect(() => {
     if (!ttsPlaybackState.finished || !ttsAutoNextChapter || !selectedBook || !ttsAutoAdvanceReadyRef.current) return;
     const activeIndex = onlineReading ? onlineChapterIndex : chapterIndex;
@@ -2187,8 +2278,7 @@ export default function App() {
         <StatusBar barStyle={readerTheme === "night" ? "light-content" : "dark-content"} />
         {readerChromeVisible && <View style={styles.readerHeader}>
           <Pressable onPress={closeReader}><Text style={styles.backText}>‹ 返回</Text></Pressable>
-          <Text style={[styles.readerHeaderTitle, readerTheme === "night" && styles.nightMuted]}>正在阅读</Text>
-          {!books.some((book) => book.id === currentBook.id) && <Pressable onPress={addCurrentBookToShelf}><Text style={styles.headerAction}>加入书架</Text></Pressable>}
+          <Pressable disabled={checkingSubscription} onPress={() => void scanCurrentBookSource(currentBook)}><Text style={[styles.headerAction, checkingSubscription && styles.disabledText]}>源</Text></Pressable>
           {onlineReading && (
             <Pressable disabled={checkingSubscription} onPress={() => { if (currentBook) void checkOnlineSubscription(currentBook, true); }}>
               <Text style={[styles.headerAction, checkingSubscription && styles.disabledText]}>{checkingSubscription ? "检查中…" : "检查更新"}</Text>
@@ -2484,7 +2574,6 @@ export default function App() {
             <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 22, paddingVertical: 12 }}>
               <Pressable onPress={() => setTtsFullScreenOpen(false)}><Text style={{ color: "#D7DED2", fontSize: 16 }}>⌄　返回阅读</Text></Pressable>
               <Text style={{ color: "#AEB9A8", fontSize: 12, fontWeight: "700" }}>正在听书</Text>
-              <Pressable onPress={() => configureGeminiTts()}><Text style={{ color: "#A9BB99", fontSize: 12 }}>语音设置</Text></Pressable>
             </View>
             <ScrollView contentContainerStyle={{ flexGrow: 1, alignItems: "center", paddingHorizontal: 24, paddingTop: 14, paddingBottom: 34 }}>
               {(() => {
