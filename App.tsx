@@ -1756,7 +1756,7 @@ export default function App() {
     const activeIndex = onlineReading ? onlineChapterIndex : chapterIndex;
     if (ttsBookIdRef.current !== selectedBook.id || ttsChapterIndexRef.current !== activeIndex) return;
     if (loadingOnlineChapter || showCatalog) return;
-    const chapterCount = onlineReading ? loadedChapters.length : localReading ? localChapters.length : SAMPLE_CHAPTERS.length;
+    const chapterCount = onlineReading ? (loadedChapters.length || selectedBook.onlineChapters?.length || 0) : localReading ? localChapters.length : SAMPLE_CHAPTERS.length;
     const nextIndex = activeIndex + 1;
     if (nextIndex >= chapterCount) {
       setTtsMessage("本书已读完");
