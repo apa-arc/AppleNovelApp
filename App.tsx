@@ -1293,6 +1293,7 @@ export default function App() {
 
   const cancelTtsForChapterSwitch = () => {
     ttsGenerationIdRef.current += 1;
+    ttsAutoAdvanceReadyRef.current = false;
     ttsRequestControllerRef.current?.abort();
     ttsRequestControllerRef.current = null;
     setTtsGenerating(false);
