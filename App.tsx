@@ -1386,6 +1386,10 @@ export default function App() {
       setBooks((current) => current.some((book) => book.id === onlineBookId)
         ? current.map((book) => book.id !== onlineBookId ? book : ({
         ...book,
+        title: readingBook.title,
+        author: readingBook.author,
+        description: readingBook.description,
+        category: readingBook.category,
         progress: Math.round(((chapter.index + 1) / Math.max(1, chapterList.length)) * 100),
         lastChapter: chapter.title,
         chapterIndex: chapter.index,
@@ -2182,6 +2186,7 @@ export default function App() {
         }
       } catch (error) {
         if (generationId !== ttsGenerationIdRef.current) return;
+        requestController.abort();
         ttsAutoAdvanceReadyRef.current = false;
         controller.finishQueue();
         setTtsGenerating(false);
