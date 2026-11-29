@@ -18,7 +18,6 @@ import { DEFAULT_READER_SETTINGS, normalizeReaderSettings, type PageTurnMode, ty
 import { getReadingParagraphIndex, getReadingScrollOffset, splitReadingText } from "./src/reading-progress";
 import { getOrFetchChapterContent, prefetchNextChapters } from "./src/chapter-cache";
 import { normalizeReadingHistory, upsertReadingHistory, type ReadingHistoryEntry } from "./src/reading-history";
-import { parseLocalTextBook, type LocalTextChapter } from "./src/local-book";
 import { buildSpeakerVoiceMap, splitTextForMultiVoice } from "./src/speaker-assignment";
 import { groupGeminiTtsParts, getGeminiVoiceName } from "./src/tts/gemini-request";
 import { synthesizeGeminiTtsBatch } from "./src/tts/gemini-engine";
@@ -102,12 +101,6 @@ type SearchNovelGroup = { id: string; title: string; author: string; description
 type SearchLogEntry = { id: string; sourceId: string; sourceName: string; keyword: string; ok: boolean; resultCount: number; error?: string; searchedAt: number };
 type Chapter = { title: string; content: string };
 const HOT_SEARCH_TERMS = ["斗罗大陆", "斗破苍穹", "凡人修仙传", "仙逆", "遮天", "诡秘之主", "全职高手"];
-const SAMPLE_CHAPTERS: Chapter[] = [
-  { title: "第一章 · 故事的开始", content: "清晨的光从窗边慢慢铺开，新的旅程也在这一刻开始。\n\n这是用于测试阅读器的演示章节。正式接入书源后，这里会显示所选小说的真实章节正文。\n\n阅读器会记录你读到的章节，方便下次从上次的位置继续。\n\n请注意：当前内容仅为应用内置演示文本，并非真实小说正文。" },
-  { title: "第二章 · 远方来信", content: "桌面上多了一封没有署名的信。信纸很薄，字迹却清晰。\n\n这是一段演示文本，用来检查章节切换、目录跳转和阅读位置保存是否正常。\n\n真正的章节内容将在后续接入经过授权的在线书源或用户导入的本地文本后展示。" },
-  { title: "第三章 · 向前一步", content: "有些答案需要亲自走出去才能找到。合上信纸，他决定在今天启程。\n\n你现在看到的是第三段演示内容。可以通过底部按钮切换章节，也可以打开目录直接跳转。\n\n章节阅读进度会保存在当前设备。" },
-];
-
 
 
 
@@ -321,8 +314,6 @@ export default function App() {
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [catalogMessage, setCatalogMessage] = useState("");
   const [onlineReading, setOnlineReading] = useState(false);
-  const [localReading, setLocalReading] = useState(false);
-  const [localChapters, setLocalChapters] = useState<LocalTextChapter[]>([]);
   const [onlineChapterIndex, setOnlineChapterIndex] = useState(0);
   const [onlineChapterContent, setOnlineChapterContent] = useState("");
   const [onlineChapterTitle, setOnlineChapterTitle] = useState("");
@@ -659,7 +650,8 @@ export default function App() {
 
   useEffect(() => {
     if (!restoreReaderPositionRef.current || readerContentHeight <= 0 || readerViewportHeight <= 0) return;
-    const text = onlineReading ? onlineChapterContent : localReading ? (localChapters[chapterIndex]?.content || "") : (selectedBook?.description || "") + "\n\n" + (SAMPLE_CHAPTERS[chapterIndex]?.content || "");
+    if (!onlineReading) return;
+    const text = onlineChapterContent;
     const count = splitReadingText(text).length;
     const maxOffset = Math.max(0, readerContentHeight - readerViewportHeight);
     readerScrollRef.current?.scrollTo({ y: getReadingScrollOffset(readerParagraphIndex, count, maxOffset), animated: false });
@@ -1481,17 +1473,16 @@ export default function App() {
   };
 
   const removeBookFromShelf = (book: Book) => {
-    Alert.alert("移出书架", "确定移出《" + book.title + "》吗？本地导入文件也会从 App 存储中删除。", [
+    Alert.alert("移出书架", "确定移出《" + book.title + "》吗？", [
       { text: "取消", style: "cancel" },
       { text: "移出", style: "destructive", onPress: () => {
         setBooks((current) => current.filter((item) => item.id !== book.id));
         setReadingHistory((current) => current.filter((entry) => entry.bookId !== book.id));
-        if (book.localFileUri) void FileSystem.deleteAsync(book.localFileUri, { idempotent: true }).catch(() => undefined);
       } },
     ]);
   };
 
-  const resumeReadingHistory = (entry: ReadingHistoryEntry) => {
+  const resumeReadingHistory/ = (entry: ReadingHistoryEntry) => {
     const book = books.find((item) => item.id === entry.bookId);
     if (!book) { Alert.alert("无法继续阅读", "这本书当前不在书架中，请重新搜索并添加后再继续。"); return; }
     void openBook(book);
@@ -1500,32 +1491,10 @@ export default function App() {
   const openBook = async (book: Book) => {
 
     if (books.some((item) => item.id === book.id)) setBooks((current) => current.map((item) => item.id === book.id ? { ...item, unreadUpdateCount: 0 } : item));
-    if (book.localFileUri) {
-      try {
-        const info = await FileSystem.getInfoAsync(book.localFileUri);
-        if (!info.exists) throw new Error("本地小说文件不存在，可能已被系统清理。");
-        const rawText = await FileSystem.readAsStringAsync(book.localFileUri, { encoding: FileSystem.EncodingType.UTF8 });
-        const parsed = parseLocalTextBook(book.localFileName || book.title + ".txt", rawText);
-        const safeIndex = Math.min(Math.max(book.chapterIndex ?? 0, 0), parsed.chapters.length - 1);
-        setOpenedFromShelf(true);
-        setOnlineReading(false);
-        setLocalReading(true);
-        setLocalChapters(parsed.chapters);
-        setSelectedBook(book);
-        setChapterIndex(safeIndex);
-        setReaderParagraphIndex(Math.max(0, book.readerParagraphIndex ?? 0));
-        restoreReaderPositionRef.current = true;
-        setReaderContentHeight(0);
-        setShowCatalog(false);
-        setShowReaderSettings(false);
-        recordReading(book, parsed.chapters[safeIndex]?.title || "全文", safeIndex, book.progress);
-      } catch (error) {
-        Alert.alert("打开本地小说失败", error instanceof Error ? error.message : "请重新导入文本文件。");
-      }
+    if (book.localFileUri || !book.onlineSourceId || !book.onlineSummary || !book.onlineChapters?.length) {
+      Alert.alert("暂不支持此书", "这本书没有可用的在线书源。请到搜索页面重新查找并从在线书源打开。");
       return;
     }
-    setLocalReading(false);
-    setLocalChapters([]);
     if (book.onlineSourceId && book.onlineSummary && book.onlineChapters?.length) {
       const source = sources.find((item) => item.id === book.onlineSourceId && item.enabled);
       if (!source) {
@@ -1588,20 +1557,7 @@ export default function App() {
       }
       return;
     }
-    setOpenedFromShelf(true);
-    setOnlineReading(false);
-    setLocalReading(false);
-    setLocalChapters([]);
-    setSelectedBook({ ...book, unreadUpdateCount: 0 });
-    setBooks((current) => current.map((item) => item.id === book.id ? { ...item, unreadUpdateCount: 0 } : item));
-    setChapterIndex(Math.min(Math.max(book.chapterIndex ?? 0, 0), SAMPLE_CHAPTERS.length - 1));
-    setReaderParagraphIndex(Math.max(0, book.readerParagraphIndex ?? 0));
-    restoreReaderPositionRef.current = true;
-    setReaderContentHeight(0);
-    setShowCatalog(false);
-    setShowReaderSettings(false);
-    const safeIndex = Math.min(Math.max(book.chapterIndex ?? 0, 0), SAMPLE_CHAPTERS.length - 1);
-    recordReading(book, SAMPLE_CHAPTERS[safeIndex].title, safeIndex, book.progress);
+    Alert.alert("无法打开", "当前书架记录没有可用的在线章节，请重新搜索并选择可用书源。");
   };
 
   const closeReader = () => {
@@ -1623,26 +1579,11 @@ export default function App() {
     setOpenedFromShelf(false);
   };
 
-  const saveReadingPosition = (bookId: string, nextChapterIndex: number) => {
-    const chapters = localReading ? localChapters : SAMPLE_CHAPTERS;
-    const chapterCount = Math.max(1, chapters.length);
-    const safeIndex = Math.min(Math.max(nextChapterIndex, 0), chapterCount - 1);
-    const chapter = chapters[safeIndex];
-    const progress = Math.round(((safeIndex + 1) / chapterCount) * 100);
-    setChapterIndex(safeIndex);
-    setReaderParagraphIndex(0);
-    restoreReaderPositionRef.current = true;
-    setReaderContentHeight(0);
-    setBooks((current) => current.map((book) => book.id !== bookId ? book : ({ ...book, chapterIndex: safeIndex, readerParagraphIndex: 0, progress, lastChapter: chapter?.title || "全文" })));
-    const current = books.find((book) => book.id === bookId);
-    if (current) recordReading({ ...current, chapterIndex: safeIndex, progress, lastChapter: chapter?.title || "全文" }, chapter?.title || "全文", safeIndex, progress);
-
-  };
-
   const changeChapter = (delta: number) => {
     if (!selectedBook) return;
     const activeIndex = onlineReading ? onlineChapterIndex : chapterIndex;
-    const chapterCount = onlineReading ? (loadedChapters.length || selectedBook.onlineChapters?.length || 0) : localReading ? localChapters.length : SAMPLE_CHAPTERS.length;
+    if (!onlineReading) return;
+    const chapterCount = loadedChapters.length || selectedBook.onlineChapters?.length || 0;
     const next = activeIndex + delta;
     if (next < 0 || next >= chapterCount) return;
     const shouldResumeTts = ttsPlaybackState.playing || ttsGenerating;
@@ -1656,14 +1597,7 @@ export default function App() {
       if (chapter) void openOnlineChapter(chapter);
       return;
     }
-    if (localReading) {
-      cancelTtsForChapterSwitch();
-      saveReadingPosition(selectedBook.id, next);
-      return;
-    }
-    cancelTtsForChapterSwitch();
-    saveReadingPosition(selectedBook.id, next);
-    setShowCatalog(false);
+    return;
   };
 
   const scanCurrentBookSource = async (book: Book) => {
@@ -1766,7 +1700,8 @@ export default function App() {
     const activeIndex = onlineReading ? onlineChapterIndex : chapterIndex;
     if (ttsBookIdRef.current !== selectedBook.id || ttsChapterIndexRef.current !== activeIndex) return;
     if (loadingOnlineChapter || showCatalog) return;
-    const chapterCount = onlineReading ? (loadedChapters.length || selectedBook.onlineChapters?.length || 0) : localReading ? localChapters.length : SAMPLE_CHAPTERS.length;
+    if (!onlineReading) return;
+    const chapterCount = loadedChapters.length || selectedBook.onlineChapters?.length || 0;
     const nextIndex = activeIndex + 1;
     if (nextIndex >= chapterCount) {
       setTtsMessage("本书已读完");
@@ -1785,8 +1720,6 @@ export default function App() {
     onlineChapterIndex,
     chapterIndex,
     loadedChapters.length,
-    localReading,
-    localChapters.length,
     loadingOnlineChapter,
     showCatalog,
   ]);
@@ -1987,10 +1920,10 @@ export default function App() {
 
   if (selectedBook) {
     const currentBook = books.find((book) => book.id === selectedBook.id) || selectedBook;
-    const activeChapter = onlineReading ? { title: onlineChapterTitle, content: onlineChapterContent } : localReading ? (localChapters[chapterIndex] || { title: "全文", content: "" }) : SAMPLE_CHAPTERS[chapterIndex];
+    const activeChapter = { title: onlineChapterTitle, content: onlineChapterContent };
     const activeChapterIndex = onlineReading ? onlineChapterIndex : chapterIndex;
-    const activeChapterCount = onlineReading ? (loadedChapters.length || currentBook.onlineChapters?.length || 0) : localReading ? localChapters.length : SAMPLE_CHAPTERS.length;
-    const activeReadingText = onlineReading || localReading ? activeChapter.content : currentBook.description + "\n\n" + activeChapter.content;
+    const activeChapterCount = loadedChapters.length || currentBook.onlineChapters?.length || 0;
+    const activeReadingText = activeChapter.content;
     const readingParagraphs = splitReadingText(activeReadingText);
     const readerBackground = readerTheme === "night" ? "#20231F" : readerTheme === "green" ? "#E8EFE3" : readerTheme === "gray" ? "#E9EAEC" : "#F8F7F3";
     const readerTextColor = readerTheme === "night" ? "#E6E3D9" : readerTheme === "green" ? "#3F4A3B" : readerTheme === "gray" ? "#41464D" : "#45453D";
@@ -2313,20 +2246,14 @@ export default function App() {
         {showCatalog ? (
           <ScrollView contentContainerStyle={styles.catalogContent}>
             <Text style={[styles.catalogHeading, readerTheme === "night" && styles.nightText]}>章节目录</Text>
-            <Text style={[styles.catalogSub, readerTheme === "night" && styles.nightMuted]}>{currentBook.title} · 共 {activeChapterCount} 章{onlineReading ? "" : localReading ? "（本地导入）" : "（演示）"}</Text>
+            <Text style={[styles.catalogSub, readerTheme === "night" && styles.nightMuted]}>{currentBook.title} · 共 {activeChapterCount} 章</Text>
             {onlineReading && <View style={{ flexDirection: "row", gap: 8, marginBottom: 12 }}><Pressable style={[styles.themeButton, chapterSortOrder === "asc" && styles.modeButtonActive]} onPress={() => setChapterSortOrder("asc")}><Text style={styles.fontButtonText}>正序</Text></Pressable><Pressable style={[styles.themeButton, chapterSortOrder === "desc" && styles.modeButtonActive]} onPress={() => setChapterSortOrder("desc")}><Text style={styles.fontButtonText}>倒序</Text></Pressable></View>}
-            {onlineReading ? [...(loadedChapters.length ? loadedChapters : currentBook.onlineChapters || [])].sort((a, b) => chapterSortOrder === "asc" ? a.index - b.index : b.index - a.index).map((chapter, index) => (
-              <Pressable key={chapter.id} onPress={() => void openOnlineChapter(chapter)} style={[styles.chapterRow, readerTheme === "night" && styles.nightCard, index === activeChapterIndex && styles.chapterRowActive]}>
-                <Text style={[styles.chapterRowTitle, readerTheme === "night" && styles.nightText]}>{chapter.title}</Text>
-                <Text style={styles.chapterRowMeta}>{index === activeChapterIndex ? "正在阅读" : "在线章节"}</Text>
-              </Pressable>
-            )) : (localReading ? localChapters : SAMPLE_CHAPTERS).map((chapter, index) => (
-              <Pressable key={chapter.title + '-' + index} onPress={() => { saveReadingPosition(currentBook.id, index); setShowCatalog(false); }} style={[styles.chapterRow, readerTheme === "night" && styles.nightCard, index === activeChapterIndex && styles.chapterRowActive]}>
-                <Text style={[styles.chapterRowTitle, readerTheme === "night" && styles.nightText]}>{chapter.title}</Text>
-                <Text style={styles.chapterRowMeta}>{index === activeChapterIndex ? "正在阅读" : localReading ? "本地章节" : "演示章节"}</Text>
-              </Pressable>
-            ))}
-            {!onlineReading && !localReading && <Text style={[styles.catalogDisclaimer, readerTheme === "night" && styles.nightMuted]}>当前为内置演示目录。</Text>}
+            {[...(loadedChapters.length ? loadedChapters : currentBook.onlineChapters || [])].sort((a, b) => chapterSortOrder === "asc" ? a.index - b.index : b.index - a.index).map((chapter, index) => (
+               <Pressable key={chapter.id} onPress={() => void openOnlineChapter(chapter)} style={[styles.chapterRow, readerTheme === "night" && styles.nightCard, index === activeChapterIndex && styles.chapterRowActive]}>
+                 <Text style={[styles.chapterRowTitle, readerTheme === "night" && styles.nightText]}>{chapter.title}</Text>
+                 <Text style={styles.chapterRowMeta}>{index === activeChapterIndex ? "正在阅读" : "在线章节"}</Text>
+               </Pressable>
+             ))}
           </ScrollView>
         ) : (
           <Animated.View
