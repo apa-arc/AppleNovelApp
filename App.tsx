@@ -70,7 +70,6 @@ type Book = {
   onlineLastCheckedAt?: number;
   unreadUpdateCount?: number;
   readerParagraphIndex?: number;
-  localFileUri?: string;
 };
 
 const STORAGE_KEY = "@private_novel/books_v1";
@@ -1486,7 +1485,7 @@ export default function App() {
   const openBook = async (book: Book) => {
 
     if (books.some((item) => item.id === book.id)) setBooks((current) => current.map((item) => item.id === book.id ? { ...item, unreadUpdateCount: 0 } : item));
-    if (book.localFileUri || !book.onlineSourceId || !book.onlineSummary || !book.onlineChapters?.length) {
+    if (!book.onlineSourceId || !book.onlineSummary || !book.onlineChapters?.length) {
       Alert.alert("暂不支持此书", "这本书没有可用的在线书源。请到搜索页面重新查找并从在线书源打开。");
       return;
     }
@@ -1736,17 +1735,6 @@ export default function App() {
     chapterIndex,
     onlineChapterContent,
   ]);
-
-  const updateProgress = (bookId: string, amount: number) => {
-    setBooks((current) => current.map((book) => {
-      if (book.id !== bookId) return book;
-      return {
-        ...book,
-        progress: Math.min(100, Math.max(book.progress, amount)),
-        lastChapter: "第一章 · 故事的开始",
-      };
-    }));
-  };
 
   if (!isLoaded) {
     return (
