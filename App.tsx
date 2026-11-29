@@ -1316,8 +1316,9 @@ export default function App() {
   const openOnlineChapter = async (chapter: NovelChapter) => {
     const selectedNovelMatchesBook = !selectedBook || selectedSearchNovel?.id === getOnlineBookId(selectedBook.title, selectedBook.author);
     const activeSearchNovel = selectedNovelMatchesBook ? selectedSearchNovel : null;
-    const sourceId = activeSearchNovel ? (selectedSourceId || selectedBook?.onlineSourceId) : selectedBook?.onlineSourceId || selectedSourceId;
-    const summary = activeSearchNovel?.sources.find((item) => item.summary.sourceId === sourceId)?.summary || selectedBook?.onlineSummary;
+    const selectedNovelSource = activeSearchNovel?.sources.find((item) => item.summary.sourceId === selectedSourceId);
+    const sourceId = selectedNovelSource?.summary.sourceId || selectedBook?.onlineSourceId || activeSearchNovel?.sources[0]?.summary.sourceId || selectedSourceId;
+    const summary = selectedNovelSource?.summary || selectedBook?.onlineSummary || activeSearchNovel?.sources.find((item) => item.summary.sourceId === sourceId)?.summary;
     if (!sourceId || !summary) return;
     const activeNovel: SearchNovelGroup = activeSearchNovel || {
       id: getOnlineBookId(summary.title, summary.author),
@@ -1356,7 +1357,8 @@ export default function App() {
       setOnlineReading(true);
       setLocalReading(false);
       setLocalChapters([]);
-      const onlineBookId = getOnlineBookId(option.summary.title, option.summary.author);
+      const onlineBookId = selectedBook?.id || getOnlineBookId(option.summary.title, option.summary.author);
+      const activeDetail = selectedNovelMatchesBook ? loadedNovelDetail : null;
       const readingBook: Book = {
         id: onlineBookId,
         title: option.summary.title,
@@ -1365,9 +1367,9 @@ export default function App() {
         category: option.summary.category || "网络小说",
         progress: Math.round(((chapter.index + 1) / Math.max(1, chapterList.length)) * 100),
         color: "#E5E9DF",
-        coverUrl: loadedNovelDetail?.coverUrl || option.summary.coverUrl,
-        cachedCoverUri: selectedSearchNovel?.cachedCoverUri,
-        coverCandidates: [...new Set([loadedNovelDetail?.coverUrl, option.summary.coverUrl].filter((url): url is string => !!url))],
+        coverUrl: activeDetail?.coverUrl || option.summary.coverUrl,
+        cachedCoverUri: selectedNovelMatchesBook ? selectedSearchNovel?.cachedCoverUri : selectedBook?.cachedCoverUri,
+        coverCandidates: [...new Set([activeDetail?.coverUrl, option.summary.coverUrl].filter((url): url is string => !!url))],
         lastChapter: chapter.title,
         chapterIndex: chapter.index,
         readerParagraphIndex: 0,
@@ -1378,8 +1380,11 @@ export default function App() {
         onlineChapterId: chapter.id,
       };
       setSelectedBook(readingBook);
+      setSelectedSourceId(sourceId);
+      setSelectedSearchNovel(activeNovel);
       recordReading(readingBook, chapter.title, chapter.index, Math.round(((chapter.index + 1) / Math.max(1, chapterList.length)) * 100));
-      setBooks((current) => current.map((book) => book.id !== onlineBookId ? book : ({
+      setBooks((current) => current.some((book) => book.id === onlineBookId)
+        ? current.map((book) => book.id !== onlineBookId ? book : ({
         ...book,
         progress: Math.round(((chapter.index + 1) / Math.max(1, chapterList.length)) * 100),
         lastChapter: chapter.title,
@@ -1388,11 +1393,12 @@ export default function App() {
         onlineSourceId: source.id,
         onlineSourceName: source.name,
         onlineSummary: option.summary,
-        coverUrl: book.coverUrl || loadedNovelDetail?.coverUrl || option.summary.coverUrl,
-        coverCandidates: [...new Set([...(book.coverCandidates || []), loadedNovelDetail?.coverUrl, option.summary.coverUrl].filter((url): url is string => !!url))],
+        coverUrl: book.coverUrl || activeDetail?.coverUrl || option.summary.coverUrl,
+        coverCandidates: [...new Set([...(book.coverCandidates || []), activeDetail?.coverUrl, option.summary.coverUrl].filter((url): url is string => !!url))],
         onlineChapters: chapterList,
         onlineChapterId: chapter.id,
-      })));
+      }))
+        : [...current, readingBook]);
       setShowCatalog(false);
       setShowReaderSettings(false);
     } catch (error) {
