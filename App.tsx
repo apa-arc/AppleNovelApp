@@ -71,8 +71,6 @@ type Book = {
   unreadUpdateCount?: number;
   readerParagraphIndex?: number;
   localFileUri?: string;
-  localFileName?: string;
-  localChapterCount?: number;
 };
 
 const STORAGE_KEY = "@private_novel/books_v1";
@@ -99,7 +97,6 @@ const TTS_AUTO_NEXT_CHAPTER_STORAGE_KEY = "@private_novel/tts_auto_next_chapter_
 type SearchSourceOption = { summary: NovelSummary; latencyMs: number; chapterCount?: number | null; chapterError?: string };
 type SearchNovelGroup = { id: string; title: string; author: string; description: string; coverUrl?: string; cachedCoverUri?: string; sources: SearchSourceOption[] };
 type SearchLogEntry = { id: string; sourceId: string; sourceName: string; keyword: string; ok: boolean; resultCount: number; error?: string; searchedAt: number };
-type Chapter = { title: string; content: string };
 const HOT_SEARCH_TERMS = ["斗罗大陆", "斗破苍穹", "凡人修仙传", "仙逆", "遮天", "诡秘之主", "全职高手"];
 
 
