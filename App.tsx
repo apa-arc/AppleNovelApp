@@ -1314,9 +1314,9 @@ export default function App() {
   };
 
   const openOnlineChapter = async (chapter: NovelChapter) => {
-    const sourceId = selectedSourceId || selectedBook?.onlineSourceId;
     const selectedNovelMatchesBook = !selectedBook || selectedSearchNovel?.id === getOnlineBookId(selectedBook.title, selectedBook.author);
     const activeSearchNovel = selectedNovelMatchesBook ? selectedSearchNovel : null;
+    const sourceId = activeSearchNovel ? (selectedSourceId || selectedBook?.onlineSourceId) : selectedBook?.onlineSourceId || selectedSourceId;
     const summary = activeSearchNovel?.sources.find((item) => item.summary.sourceId === sourceId)?.summary || selectedBook?.onlineSummary;
     if (!sourceId || !summary) return;
     const activeNovel: SearchNovelGroup = activeSearchNovel || {
@@ -1363,7 +1363,7 @@ export default function App() {
         author: option.summary.author,
         description: option.summary.description,
         category: option.summary.category || "网络小说",
-        progress: Math.round((chapter.index / Math.max(1, chapterList.length)) * 100),
+        progress: Math.round(((chapter.index + 1) / Math.max(1, chapterList.length)) * 100),
         color: "#E5E9DF",
         coverUrl: loadedNovelDetail?.coverUrl || option.summary.coverUrl,
         cachedCoverUri: selectedSearchNovel?.cachedCoverUri,
@@ -1642,7 +1642,7 @@ export default function App() {
     }
     if (onlineReading) {
       const chapters = loadedChapters.length ? loadedChapters : selectedBook.onlineChapters || [];
-      const chapter = chapters[next];
+      const chapter = chapters.find((item) => item.index === next) || chapters[next];
       if (chapter) void openOnlineChapter(chapter);
       return;
     }
@@ -1979,7 +1979,7 @@ export default function App() {
     const currentBook = books.find((book) => book.id === selectedBook.id) || selectedBook;
     const activeChapter = onlineReading ? { title: onlineChapterTitle, content: onlineChapterContent } : localReading ? (localChapters[chapterIndex] || { title: "全文", content: "" }) : SAMPLE_CHAPTERS[chapterIndex];
     const activeChapterIndex = onlineReading ? onlineChapterIndex : chapterIndex;
-    const activeChapterCount = onlineReading ? loadedChapters.length : localReading ? localChapters.length : SAMPLE_CHAPTERS.length;
+    const activeChapterCount = onlineReading ? (loadedChapters.length || currentBook.onlineChapters?.length || 0) : localReading ? localChapters.length : SAMPLE_CHAPTERS.length;
     const activeReadingText = onlineReading || localReading ? activeChapter.content : currentBook.description + "\n\n" + activeChapter.content;
     const readingParagraphs = splitReadingText(activeReadingText);
     const readerBackground = readerTheme === "night" ? "#20231F" : readerTheme === "green" ? "#E8EFE3" : readerTheme === "gray" ? "#E9EAEC" : "#F8F7F3";
@@ -2304,7 +2304,7 @@ export default function App() {
             <Text style={[styles.catalogHeading, readerTheme === "night" && styles.nightText]}>章节目录</Text>
             <Text style={[styles.catalogSub, readerTheme === "night" && styles.nightMuted]}>{currentBook.title} · 共 {activeChapterCount} 章{onlineReading ? "" : localReading ? "（本地导入）" : "（演示）"}</Text>
             {onlineReading && <View style={{ flexDirection: "row", gap: 8, marginBottom: 12 }}><Pressable style={[styles.themeButton, chapterSortOrder === "asc" && styles.modeButtonActive]} onPress={() => setChapterSortOrder("asc")}><Text style={styles.fontButtonText}>正序</Text></Pressable><Pressable style={[styles.themeButton, chapterSortOrder === "desc" && styles.modeButtonActive]} onPress={() => setChapterSortOrder("desc")}><Text style={styles.fontButtonText}>倒序</Text></Pressable></View>}
-            {onlineReading ? [...loadedChapters].sort((a, b) => chapterSortOrder === "asc" ? a.index - b.index : b.index - a.index).map((chapter, index) => (
+            {onlineReading ? [...(loadedChapters.length ? loadedChapters : currentBook.onlineChapters || [])].sort((a, b) => chapterSortOrder === "asc" ? a.index - b.index : b.index - a.index).map((chapter, index) => (
               <Pressable key={chapter.id} onPress={() => void openOnlineChapter(chapter)} style={[styles.chapterRow, readerTheme === "night" && styles.nightCard, index === activeChapterIndex && styles.chapterRowActive]}>
                 <Text style={[styles.chapterRowTitle, readerTheme === "night" && styles.nightText]}>{chapter.title}</Text>
                 <Text style={styles.chapterRowMeta}>{index === activeChapterIndex ? "正在阅读" : "在线章节"}</Text>
@@ -2384,7 +2384,7 @@ export default function App() {
                 ...book,
                 readerParagraphIndex: nextIndex,
                 chapterIndex: activeChapterIndex,
-                onlineChapterId: onlineReading ? loadedChapters[activeChapterIndex]?.id : book.onlineChapterId,
+                onlineChapterId: onlineReading ? (loadedChapters[activeChapterIndex] || currentBook.onlineChapters?.[activeChapterIndex])?.id : book.onlineChapterId,
                 lastChapter: activeChapter.title,
                 progress: percent,
               })));
