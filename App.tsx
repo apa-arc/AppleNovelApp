@@ -1347,8 +1347,6 @@ export default function App() {
       setOnlineChapterContent(result.content);
       setOnlineChapterTitle(result.title || chapter.title);
       setOnlineReading(true);
-      setLocalReading(false);
-      setLocalChapters([]);
       const onlineBookId = selectedBook?.id || getOnlineBookId(option.summary.title, option.summary.author);
       const activeDetail = selectedNovelMatchesBook ? loadedNovelDetail : null;
       const readingBook: Book = {
@@ -1482,7 +1480,7 @@ export default function App() {
     ]);
   };
 
-  const resumeReadingHistory/ = (entry: ReadingHistoryEntry) => {
+  const resumeReadingHistory = (entry: ReadingHistoryEntry) => {
     const book = books.find((item) => item.id === entry.bookId);
     if (!book) { Alert.alert("无法继续阅读", "这本书当前不在书架中，请重新搜索并添加后再继续。"); return; }
     void openBook(book);
@@ -1518,8 +1516,6 @@ export default function App() {
       setShowCatalog(false);
       setShowReaderSettings(false);
       setOnlineReading(true);
-      setLocalReading(false);
-      setLocalChapters([]);
       setOnlineChapterIndex(initialIndex);
       setSelectedBook(book);
       recordReading(book, book.lastChapter || initialChapters[initialIndex]?.title || "尚未开始", initialIndex, book.progress);
@@ -1564,8 +1560,6 @@ export default function App() {
 
     setSelectedBook(null);
     setOnlineReading(false);
-    setLocalReading(false);
-    setLocalChapters([]);
     setShowCatalog(false);
     setShowReaderSettings(false);
     if (openedFromShelf) {
@@ -1671,8 +1665,6 @@ export default function App() {
           setOnlineChapterTitle(content.title || chapter.title);
           setOnlineChapterContent(content.content);
           setOnlineReading(true);
-          setLocalReading(false);
-          setLocalChapters([]);
           setReaderParagraphIndex(0);
           setReaderContentHeight(0);
           restoreReaderPositionRef.current = true;
