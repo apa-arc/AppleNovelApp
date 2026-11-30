@@ -18,7 +18,6 @@ import { DEFAULT_READER_SETTINGS, normalizeReaderSettings, type PageTurnMode, ty
 import { getReadingParagraphIndex, getReadingScrollOffset, splitReadingText } from "./src/reading-progress";
 import { getOrFetchChapterContent, prefetchNextChapters } from "./src/chapter-cache";
 import { normalizeReadingHistory, upsertReadingHistory, type ReadingHistoryEntry } from "./src/reading-history";
-import { parseLocalTextBook, type LocalTextChapter } from "./src/local-book";
 import { buildSpeakerVoiceMap, splitTextForMultiVoice } from "./src/speaker-assignment";
 import { groupGeminiTtsParts, getGeminiVoiceName } from "./src/tts/gemini-request";
 import { synthesizeGeminiTtsBatch } from "./src/tts/gemini-engine";
@@ -29,6 +28,8 @@ import {
 import {
   AppState,
   SafeAreaView,
+  KeyboardAvoidingView,
+  Platform,
   View,
   Text,
   TextInput,
@@ -69,9 +70,6 @@ type Book = {
   onlineLastCheckedAt?: number;
   unreadUpdateCount?: number;
   readerParagraphIndex?: number;
-  localFileUri?: string;
-  localFileName?: string;
-  localChapterCount?: number;
 };
 
 const STORAGE_KEY = "@private_novel/books_v1";
@@ -98,14 +96,7 @@ const TTS_AUTO_NEXT_CHAPTER_STORAGE_KEY = "@private_novel/tts_auto_next_chapter_
 type SearchSourceOption = { summary: NovelSummary; latencyMs: number; chapterCount?: number | null; chapterError?: string };
 type SearchNovelGroup = { id: string; title: string; author: string; description: string; coverUrl?: string; cachedCoverUri?: string; sources: SearchSourceOption[] };
 type SearchLogEntry = { id: string; sourceId: string; sourceName: string; keyword: string; ok: boolean; resultCount: number; error?: string; searchedAt: number };
-type Chapter = { title: string; content: string };
 const HOT_SEARCH_TERMS = ["斗罗大陆", "斗破苍穹", "凡人修仙传", "仙逆", "遮天", "诡秘之主", "全职高手"];
-const SAMPLE_CHAPTERS: Chapter[] = [
-  { title: "第一章 · 故事的开始", content: "清晨的光从窗边慢慢铺开，新的旅程也在这一刻开始。\n\n这是用于测试阅读器的演示章节。正式接入书源后，这里会显示所选小说的真实章节正文。\n\n阅读器会记录你读到的章节，方便下次从上次的位置继续。\n\n请注意：当前内容仅为应用内置演示文本，并非真实小说正文。" },
-  { title: "第二章 · 远方来信", content: "桌面上多了一封没有署名的信。信纸很薄，字迹却清晰。\n\n这是一段演示文本，用来检查章节切换、目录跳转和阅读位置保存是否正常。\n\n真正的章节内容将在后续接入经过授权的在线书源或用户导入的本地文本后展示。" },
-  { title: "第三章 · 向前一步", content: "有些答案需要亲自走出去才能找到。合上信纸，他决定在今天启程。\n\n你现在看到的是第三段演示内容。可以通过底部按钮切换章节，也可以打开目录直接跳转。\n\n章节阅读进度会保存在当前设备。" },
-];
-
 
 
 
@@ -228,6 +219,12 @@ export default function App() {
   const [ttsDefaultVoiceId, setTtsDefaultVoiceId] = useState(3);
   const [ttsSpeakerMap, setTtsSpeakerMap] = useState<Record<string, number>>({});
   const [geminiTtsConfigured, setGeminiTtsConfigured] = useState(false);
+  const [geminiKeyModalVisible, setGeminiKeyModalVisible] = useState(false);
+  const [geminiKeyDraft, setGeminiKeyDraft] = useState("");
+  const [geminiKeySaving, setGeminiKeySaving] = useState(false);
+  const geminiKeyAfterSaveRef = useRef<(() => void) | null>(null);
+  const geminiKeyInputRef = useRef<any>(null);
+  const ttsSleepTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [ttsAutoNextChapter, setTtsAutoNextChapter] = useState(true);
   const ttsFloatingPosition = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
   const ttsFloatingPositionRef = useRef({ x: 0, y: 0 });
@@ -313,8 +310,6 @@ export default function App() {
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [catalogMessage, setCatalogMessage] = useState("");
   const [onlineReading, setOnlineReading] = useState(false);
-  const [localReading, setLocalReading] = useState(false);
-  const [localChapters, setLocalChapters] = useState<LocalTextChapter[]>([]);
   const [onlineChapterIndex, setOnlineChapterIndex] = useState(0);
   const [onlineChapterContent, setOnlineChapterContent] = useState("");
   const [onlineChapterTitle, setOnlineChapterTitle] = useState("");
@@ -651,7 +646,8 @@ export default function App() {
 
   useEffect(() => {
     if (!restoreReaderPositionRef.current || readerContentHeight <= 0 || readerViewportHeight <= 0) return;
-    const text = onlineReading ? onlineChapterContent : localReading ? (localChapters[chapterIndex]?.content || "") : (selectedBook?.description || "") + "\n\n" + (SAMPLE_CHAPTERS[chapterIndex]?.content || "");
+    if (!onlineReading) return;
+    const text = onlineChapterContent;
     const count = splitReadingText(text).length;
     const maxOffset = Math.max(0, readerContentHeight - readerViewportHeight);
     readerScrollRef.current?.scrollTo({ y: getReadingScrollOffset(readerParagraphIndex, count, maxOffset), animated: false });
@@ -1297,6 +1293,9 @@ export default function App() {
 
   const cancelTtsForChapterSwitch = () => {
     ttsGenerationIdRef.current += 1;
+    ttsAutoAdvanceReadyRef.current = false;
+    ttsRequestControllerRef.current?.abort();
+    ttsRequestControllerRef.current = null;
     setTtsGenerating(false);
     getAudioPlaybackController().clearQueue();
     ttsBookIdRef.current = null;
@@ -1304,11 +1303,26 @@ export default function App() {
   };
 
   const openOnlineChapter = async (chapter: NovelChapter) => {
-    if (!selectedSearchNovel || !selectedSourceId) return;
+    const selectedNovelMatchesBook = !selectedBook || selectedSearchNovel?.id === getOnlineBookId(selectedBook.title, selectedBook.author);
+    const activeSearchNovel = selectedNovelMatchesBook ? selectedSearchNovel : null;
+    const selectedNovelSource = activeSearchNovel?.sources.find((item) => item.summary.sourceId === selectedSourceId);
+    const sourceId = selectedNovelSource?.summary.sourceId || selectedBook?.onlineSourceId || activeSearchNovel?.sources[0]?.summary.sourceId || selectedSourceId;
+    const summary = selectedNovelSource?.summary || selectedBook?.onlineSummary || activeSearchNovel?.sources.find((item) => item.summary.sourceId === sourceId)?.summary;
+    if (!sourceId || !summary) return;
+    const activeNovel: SearchNovelGroup = activeSearchNovel || {
+      id: getOnlineBookId(summary.title, summary.author),
+      title: summary.title,
+      author: summary.author,
+      description: summary.description,
+      coverUrl: summary.coverUrl,
+      sources: [{ summary, latencyMs: 0 }],
+    };
+    const chapterList = loadedChapters.length ? loadedChapters : selectedBook?.onlineChapters || [];
+    if (!loadedChapters.length && chapterList.length) setLoadedChapters(chapterList);
     const requestId = ++chapterContentRequestIdRef.current;
     cancelTtsForChapterSwitch();
-    const source = sources.find((item) => item.id === selectedSourceId);
-    const option = selectedSearchNovel.sources.find((item) => item.summary.sourceId === selectedSourceId);
+    const source = sources.find((item) => item.id === sourceId);
+    const option = { summary, latencyMs: 0 };
     if (!source || !source.enabled || !option) {
       setLoadingOnlineChapter(false);
       setCatalogMessage("所选书源已不可用，请重新选择书源。");
@@ -1318,11 +1332,11 @@ export default function App() {
     setLoadingOnlineChapter(true);
     setCatalogMessage("");
     try {
-      const novelCacheId = selectedSearchNovel.id;
+      const novelCacheId = activeNovel.id;
       const fetchChapter = (target: NovelChapter) => fetchNovelChapterContent(source, target, getSourceClient(source));
       const result = await getOrFetchChapterContent(novelCacheId, chapter.id, () => fetchChapter(chapter));
       if (requestId !== chapterContentRequestIdRef.current) return;
-      void prefetchNextChapters(novelCacheId, loadedChapters, chapter.index, fetchChapter, 5);
+      void prefetchNextChapters(novelCacheId, chapterList, chapter.index, fetchChapter, 5);
       setOnlineChapterIndex(chapter.index);
       setReaderParagraphIndex(0);
       restoreReaderPositionRef.current = true;
@@ -1330,45 +1344,52 @@ export default function App() {
       setOnlineChapterContent(result.content);
       setOnlineChapterTitle(result.title || chapter.title);
       setOnlineReading(true);
-      setLocalReading(false);
-      setLocalChapters([]);
-      const onlineBookId = getOnlineBookId(option.summary.title, option.summary.author);
+      const onlineBookId = selectedBook?.id || getOnlineBookId(option.summary.title, option.summary.author);
+      const activeDetail = selectedNovelMatchesBook ? loadedNovelDetail : null;
       const readingBook: Book = {
         id: onlineBookId,
         title: option.summary.title,
         author: option.summary.author,
         description: option.summary.description,
         category: option.summary.category || "网络小说",
-        progress: Math.round((chapter.index / Math.max(1, loadedChapters.length)) * 100),
+        progress: Math.round(((chapter.index + 1) / Math.max(1, chapterList.length)) * 100),
         color: "#E5E9DF",
-        coverUrl: loadedNovelDetail?.coverUrl || option.summary.coverUrl,
-        cachedCoverUri: selectedSearchNovel?.cachedCoverUri,
-        coverCandidates: [...new Set([loadedNovelDetail?.coverUrl, option.summary.coverUrl].filter((url): url is string => !!url))],
+        coverUrl: activeDetail?.coverUrl || option.summary.coverUrl,
+        cachedCoverUri: selectedNovelMatchesBook ? selectedSearchNovel?.cachedCoverUri : selectedBook?.cachedCoverUri,
+        coverCandidates: [...new Set([activeDetail?.coverUrl, option.summary.coverUrl].filter((url): url is string => !!url))],
         lastChapter: chapter.title,
         chapterIndex: chapter.index,
         readerParagraphIndex: 0,
         onlineSourceId: source.id,
         onlineSourceName: source.name,
         onlineSummary: option.summary,
-        onlineChapters: loadedChapters,
+        onlineChapters: chapterList,
         onlineChapterId: chapter.id,
       };
       setSelectedBook(readingBook);
-      recordReading(readingBook, chapter.title, chapter.index, Math.round(((chapter.index + 1) / Math.max(1, loadedChapters.length)) * 100));
-      setBooks((current) => current.map((book) => book.id !== onlineBookId ? book : ({
+      setSelectedSourceId(sourceId);
+      setSelectedSearchNovel(activeNovel);
+      recordReading(readingBook, chapter.title, chapter.index, Math.round(((chapter.index + 1) / Math.max(1, chapterList.length)) * 100));
+      setBooks((current) => current.some((book) => book.id === onlineBookId)
+        ? current.map((book) => book.id !== onlineBookId ? book : ({
         ...book,
-        progress: Math.round(((chapter.index + 1) / Math.max(1, loadedChapters.length)) * 100),
+        title: readingBook.title,
+        author: readingBook.author,
+        description: readingBook.description,
+        category: readingBook.category,
+        progress: Math.round(((chapter.index + 1) / Math.max(1, chapterList.length)) * 100),
         lastChapter: chapter.title,
         chapterIndex: chapter.index,
         readerParagraphIndex: 0,
         onlineSourceId: source.id,
         onlineSourceName: source.name,
         onlineSummary: option.summary,
-        coverUrl: book.coverUrl || loadedNovelDetail?.coverUrl || option.summary.coverUrl,
-        coverCandidates: [...new Set([...(book.coverCandidates || []), loadedNovelDetail?.coverUrl, option.summary.coverUrl].filter((url): url is string => !!url))],
-        onlineChapters: loadedChapters,
+        coverUrl: book.coverUrl || activeDetail?.coverUrl || option.summary.coverUrl,
+        coverCandidates: [...new Set([...(book.coverCandidates || []), activeDetail?.coverUrl, option.summary.coverUrl].filter((url): url is string => !!url))],
+        onlineChapters: chapterList,
         onlineChapterId: chapter.id,
-      })));
+      }))
+        : [...current, readingBook]);
       setShowCatalog(false);
       setShowReaderSettings(false);
     } catch (error) {
@@ -1447,12 +1468,11 @@ export default function App() {
   };
 
   const removeBookFromShelf = (book: Book) => {
-    Alert.alert("移出书架", "确定移出《" + book.title + "》吗？本地导入文件也会从 App 存储中删除。", [
+    Alert.alert("移出书架", "确定移出《" + book.title + "》吗？", [
       { text: "取消", style: "cancel" },
       { text: "移出", style: "destructive", onPress: () => {
         setBooks((current) => current.filter((item) => item.id !== book.id));
         setReadingHistory((current) => current.filter((entry) => entry.bookId !== book.id));
-        if (book.localFileUri) void FileSystem.deleteAsync(book.localFileUri, { idempotent: true }).catch(() => undefined);
       } },
     ]);
   };
@@ -1466,32 +1486,10 @@ export default function App() {
   const openBook = async (book: Book) => {
 
     if (books.some((item) => item.id === book.id)) setBooks((current) => current.map((item) => item.id === book.id ? { ...item, unreadUpdateCount: 0 } : item));
-    if (book.localFileUri) {
-      try {
-        const info = await FileSystem.getInfoAsync(book.localFileUri);
-        if (!info.exists) throw new Error("本地小说文件不存在，可能已被系统清理。");
-        const rawText = await FileSystem.readAsStringAsync(book.localFileUri, { encoding: FileSystem.EncodingType.UTF8 });
-        const parsed = parseLocalTextBook(book.localFileName || book.title + ".txt", rawText);
-        const safeIndex = Math.min(Math.max(book.chapterIndex ?? 0, 0), parsed.chapters.length - 1);
-        setOpenedFromShelf(true);
-        setOnlineReading(false);
-        setLocalReading(true);
-        setLocalChapters(parsed.chapters);
-        setSelectedBook(book);
-        setChapterIndex(safeIndex);
-        setReaderParagraphIndex(Math.max(0, book.readerParagraphIndex ?? 0));
-        restoreReaderPositionRef.current = true;
-        setReaderContentHeight(0);
-        setShowCatalog(false);
-        setShowReaderSettings(false);
-        recordReading(book, parsed.chapters[safeIndex]?.title || "全文", safeIndex, book.progress);
-      } catch (error) {
-        Alert.alert("打开本地小说失败", error instanceof Error ? error.message : "请重新导入文本文件。");
-      }
+    if (!book.onlineSourceId || !book.onlineSummary || !book.onlineChapters?.length) {
+      Alert.alert("暂不支持此书", "这本书没有可用的在线书源。请到搜索页面重新查找并从在线书源打开。");
       return;
     }
-    setLocalReading(false);
-    setLocalChapters([]);
     if (book.onlineSourceId && book.onlineSummary && book.onlineChapters?.length) {
       const source = sources.find((item) => item.id === book.onlineSourceId && item.enabled);
       if (!source) {
@@ -1515,8 +1513,6 @@ export default function App() {
       setShowCatalog(false);
       setShowReaderSettings(false);
       setOnlineReading(true);
-      setLocalReading(false);
-      setLocalChapters([]);
       setOnlineChapterIndex(initialIndex);
       setSelectedBook(book);
       recordReading(book, book.lastChapter || initialChapters[initialIndex]?.title || "尚未开始", initialIndex, book.progress);
@@ -1554,28 +1550,13 @@ export default function App() {
       }
       return;
     }
-    setOpenedFromShelf(true);
-    setOnlineReading(false);
-    setLocalReading(false);
-    setLocalChapters([]);
-    setSelectedBook({ ...book, unreadUpdateCount: 0 });
-    setBooks((current) => current.map((item) => item.id === book.id ? { ...item, unreadUpdateCount: 0 } : item));
-    setChapterIndex(Math.min(Math.max(book.chapterIndex ?? 0, 0), SAMPLE_CHAPTERS.length - 1));
-    setReaderParagraphIndex(Math.max(0, book.readerParagraphIndex ?? 0));
-    restoreReaderPositionRef.current = true;
-    setReaderContentHeight(0);
-    setShowCatalog(false);
-    setShowReaderSettings(false);
-    const safeIndex = Math.min(Math.max(book.chapterIndex ?? 0, 0), SAMPLE_CHAPTERS.length - 1);
-    recordReading(book, SAMPLE_CHAPTERS[safeIndex].title, safeIndex, book.progress);
+    Alert.alert("无法打开", "当前书架记录没有可用的在线章节，请重新搜索并选择可用书源。");
   };
 
   const closeReader = () => {
 
     setSelectedBook(null);
     setOnlineReading(false);
-    setLocalReading(false);
-    setLocalChapters([]);
     setShowCatalog(false);
     setShowReaderSettings(false);
     if (openedFromShelf) {
@@ -1589,42 +1570,118 @@ export default function App() {
     setOpenedFromShelf(false);
   };
 
-  const saveReadingPosition = (bookId: string, nextChapterIndex: number) => {
-    const chapters = localReading ? localChapters : SAMPLE_CHAPTERS;
-    const chapterCount = Math.max(1, chapters.length);
-    const safeIndex = Math.min(Math.max(nextChapterIndex, 0), chapterCount - 1);
-    const chapter = chapters[safeIndex];
-    const progress = Math.round(((safeIndex + 1) / chapterCount) * 100);
-    setChapterIndex(safeIndex);
-    setReaderParagraphIndex(0);
-    restoreReaderPositionRef.current = true;
-    setReaderContentHeight(0);
-    setBooks((current) => current.map((book) => book.id !== bookId ? book : ({ ...book, chapterIndex: safeIndex, readerParagraphIndex: 0, progress, lastChapter: chapter?.title || "全文" })));
-    const current = books.find((book) => book.id === bookId);
-    if (current) recordReading({ ...current, chapterIndex: safeIndex, progress, lastChapter: chapter?.title || "全文" }, chapter?.title || "全文", safeIndex, progress);
-
-  };
-
   const changeChapter = (delta: number) => {
     if (!selectedBook) return;
+    const activeIndex = onlineReading ? onlineChapterIndex : chapterIndex;
+    if (!onlineReading) return;
+    const chapterCount = loadedChapters.length || selectedBook.onlineChapters?.length || 0;
+    const next = activeIndex + delta;
+    if (next < 0 || next >= chapterCount) return;
+    const shouldResumeTts = ttsPlaybackState.playing || ttsGenerating;
+    if (shouldResumeTts) {
+      ttsAutoResumeRef.current = true;
+      ttsAutoResumeChapterRef.current = next;
+    }
     if (onlineReading) {
-      const nextOnline = onlineChapterIndex + delta;
-      const chapter = loadedChapters[nextOnline];
+      const chapters = loadedChapters.length ? loadedChapters : selectedBook.onlineChapters || [];
+      const chapter = chapters.find((item) => item.index === next) || chapters[next];
       if (chapter) void openOnlineChapter(chapter);
       return;
     }
-    const next = chapterIndex + delta;
-    if (localReading) {
-      if (next >= 0 && next < localChapters.length) {
-        cancelTtsForChapterSwitch();
-        saveReadingPosition(selectedBook.id, next);
-      }
+    return;
+  };
+
+  const scanCurrentBookSource = async (book: Book) => {
+    const candidates = rankSourcesByPerformance(sources.filter((source) => source.enabled), searchSourceMetrics);
+    if (!candidates.length) {
+      Alert.alert("没有可用书源", "请先在「源」页面启用订阅源。");
       return;
     }
-    if (next < 0 || next >= SAMPLE_CHAPTERS.length) return;
-    cancelTtsForChapterSwitch();
-    saveReadingPosition(selectedBook.id, next);
-    setShowCatalog(false);
+    const previousChapterTitle = onlineReading ? onlineChapterTitle : book.lastChapter || "";
+    const shouldResumeTts = ttsPlaybackState.playing || ttsGenerating;
+    const controller = new AbortController();
+    setCheckingSubscription(true);
+    setTtsMessage("正在扫描当前小说的可用书源…");
+    let lastError = "没有书源返回匹配的小说。";
+    try {
+      for (const source of candidates) {
+        try {
+          const searchStartedAt = Date.now();
+          const page = await searchNovelSource(source, book.title, getSourceClient(source), controller.signal);
+          const latencyMs = Date.now() - searchStartedAt;
+          const normalizedTitle = normalizeNovelTitle(book.title);
+          const match = page.items.find((item) => normalizeNovelTitle(item.title) === normalizedTitle)
+            || page.items.find((item) => normalizeNovelTitle(item.title).includes(normalizedTitle));
+          if (!match) continue;
+          const [chapters, detail] = await Promise.all([
+            fetchNovelChapterList(source, match, getSourceClient(source)),
+            fetchNovelDetail(source, match, getSourceClient(source)).catch(() => null),
+          ]);
+          if (!chapters.length) throw new Error("该源没有返回章节目录");
+          const oldChapterIndex = onlineReading ? onlineChapterIndex : book.chapterIndex || 0;
+          const matchedIndex = previousChapterTitle
+            ? chapters.findIndex((item) => normalizeNovelTitle(item.title) === normalizeNovelTitle(previousChapterTitle))
+            : -1;
+          const targetIndex = matchedIndex >= 0 ? matchedIndex : Math.min(Math.max(0, oldChapterIndex), chapters.length - 1);
+          const chapter = chapters[targetIndex];
+          const content = await fetchNovelChapterContent(source, chapter, getSourceClient(source));
+          const group: SearchNovelGroup = {
+            id: getOnlineBookId(match.title, match.author),
+            title: match.title,
+            author: match.author,
+            description: match.description,
+            coverUrl: detail?.coverUrl || match.coverUrl,
+            sources: [{ summary: match, latencyMs }],
+          };
+          cancelTtsForChapterSwitch();
+          if (shouldResumeTts) {
+            ttsAutoResumeRef.current = true;
+            ttsAutoResumeChapterRef.current = targetIndex;
+          }
+          const updatedBook: Book = {
+            ...book,
+            title: match.title,
+            author: match.author,
+            description: match.description,
+            onlineSourceId: source.id,
+            onlineSourceName: source.name,
+            onlineSummary: match,
+            onlineChapters: chapters,
+            onlineChapterId: chapter.id,
+            chapterIndex: targetIndex,
+            lastChapter: chapter.title,
+            coverUrl: book.coverUrl || detail?.coverUrl || match.coverUrl,
+            coverCandidates: [...new Set([...(book.coverCandidates || []), detail?.coverUrl, match.coverUrl].filter((url): url is string => !!url))],
+            progress: Math.round(((targetIndex + 1) / chapters.length) * 100),
+          };
+          setSelectedSearchNovel(group);
+          setSelectedSourceId(source.id);
+          setLoadedNovelDetail(detail);
+          setLoadedChapters(chapters);
+          setOnlineChapterIndex(targetIndex);
+          setOnlineChapterTitle(content.title || chapter.title);
+          setOnlineChapterContent(content.content);
+          setOnlineReading(true);
+          setReaderParagraphIndex(0);
+          setReaderContentHeight(0);
+          restoreReaderPositionRef.current = true;
+          setSelectedBook(updatedBook);
+          setBooks((current) => current.some((item) => item.id === updatedBook.id)
+            ? current.map((item) => item.id === updatedBook.id ? updatedBook : item)
+            : [...current, updatedBook]);
+          recordReading(updatedBook, chapter.title, targetIndex, updatedBook.progress);
+          setShowCatalog(false);
+          setTtsMessage("已自动保存书源：" + source.name + "，阅读与听书已同步到 " + chapter.title);
+          return;
+        } catch (error) {
+          lastError = error instanceof Error ? error.message : String(error);
+        }
+      }
+      Alert.alert("书源扫描未完成", lastError);
+      setTtsMessage("未找到可切换的可用书源");
+    } finally {
+      setCheckingSubscription(false);
+    }
   };
 
   useEffect(() => {
@@ -1632,7 +1689,8 @@ export default function App() {
     const activeIndex = onlineReading ? onlineChapterIndex : chapterIndex;
     if (ttsBookIdRef.current !== selectedBook.id || ttsChapterIndexRef.current !== activeIndex) return;
     if (loadingOnlineChapter || showCatalog) return;
-    const chapterCount = onlineReading ? loadedChapters.length : localReading ? localChapters.length : SAMPLE_CHAPTERS.length;
+    if (!onlineReading) return;
+    const chapterCount = loadedChapters.length || selectedBook.onlineChapters?.length || 0;
     const nextIndex = activeIndex + 1;
     if (nextIndex >= chapterCount) {
       setTtsMessage("本书已读完");
@@ -1651,8 +1709,6 @@ export default function App() {
     onlineChapterIndex,
     chapterIndex,
     loadedChapters.length,
-    localReading,
-    localChapters.length,
     loadingOnlineChapter,
     showCatalog,
   ]);
@@ -1680,17 +1736,6 @@ export default function App() {
     chapterIndex,
     onlineChapterContent,
   ]);
-
-  const updateProgress = (bookId: string, amount: number) => {
-    setBooks((current) => current.map((book) => {
-      if (book.id !== bookId) return book;
-      return {
-        ...book,
-        progress: Math.min(100, Math.max(book.progress, amount)),
-        lastChapter: "第一章 · 故事的开始",
-      };
-    }));
-  };
 
   if (!isLoaded) {
     return (
@@ -1853,10 +1898,10 @@ export default function App() {
 
   if (selectedBook) {
     const currentBook = books.find((book) => book.id === selectedBook.id) || selectedBook;
-    const activeChapter = onlineReading ? { title: onlineChapterTitle, content: onlineChapterContent } : localReading ? (localChapters[chapterIndex] || { title: "全文", content: "" }) : SAMPLE_CHAPTERS[chapterIndex];
+    const activeChapter = { title: onlineChapterTitle, content: onlineChapterContent };
     const activeChapterIndex = onlineReading ? onlineChapterIndex : chapterIndex;
-    const activeChapterCount = onlineReading ? loadedChapters.length : localReading ? localChapters.length : SAMPLE_CHAPTERS.length;
-    const activeReadingText = onlineReading || localReading ? activeChapter.content : currentBook.description + "\n\n" + activeChapter.content;
+    const activeChapterCount = loadedChapters.length || currentBook.onlineChapters?.length || 0;
+    const activeReadingText = activeChapter.content;
     const readingParagraphs = splitReadingText(activeReadingText);
     const readerBackground = readerTheme === "night" ? "#20231F" : readerTheme === "green" ? "#E8EFE3" : readerTheme === "gray" ? "#E9EAEC" : "#F8F7F3";
     const readerTextColor = readerTheme === "night" ? "#E6E3D9" : readerTheme === "green" ? "#3F4A3B" : readerTheme === "gray" ? "#41464D" : "#45453D";
@@ -1906,29 +1951,40 @@ export default function App() {
       return currentId;
     };
     const configureGeminiTts = (afterSave?: () => void) => {
-      Alert.prompt(
-        "连接 Gemini 在线听书",
-        "粘贴 Google AI Studio 的 Gemini API Key。密钥只保存在这台 iPhone 的安全钥匙串中，不会写入订阅源或 GitHub。",
-        async (value) => {
-          const key = value?.trim();
-          if (!key) return;
-          try {
-            // Keep the user's Gemini credential in this device's iOS Keychain.
-            // OTA updates do not touch this Keychain item.
-            await SecureStore.setItemAsync(
-              GEMINI_TTS_API_KEY_STORAGE_KEY,
-              key,
-              { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY },
-            );
-            setGeminiTtsConfigured(true);
-            setTtsMessage("Gemini 已连接，可以开始在线多角色朗读");
-            afterSave?.();
-          } catch {
-            Alert.alert("Gemini 设置", "无法安全保存 API Key，请稍后重试。");
-          }
-        },
-        "secure-text",
-      );
+      geminiKeyAfterSaveRef.current = afterSave || null;
+      setGeminiKeyDraft("");
+      setGeminiKeyModalVisible(true);
+    };
+    const saveGeminiTtsKey = async () => {
+      const key = geminiKeyDraft.trim();
+      if (!key || geminiKeySaving) return;
+      setGeminiKeySaving(true);
+      try {
+        await SecureStore.setItemAsync(
+          GEMINI_TTS_API_KEY_STORAGE_KEY,
+          key,
+          { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY },
+        );
+        setGeminiTtsConfigured(true);
+        setGeminiKeyModalVisible(false);
+        setGeminiKeyDraft("");
+        setTtsMessage("Gemini API Key 已安全保存，可以开始在线多角色朗读");
+        const afterSave = geminiKeyAfterSaveRef.current;
+        geminiKeyAfterSaveRef.current = null;
+        afterSave?.();
+      } catch {
+        Alert.alert("Gemini 设置", "无法安全保存 API Key，请稍后重试。");
+      } finally {
+        setGeminiKeySaving(false);
+      }
+    };
+    const scheduleTtsSleepTimer = () => {
+      Alert.alert("定时关闭", "选择停止听书的时间", [
+        { text: "15 分钟", onPress: () => { if (ttsSleepTimerRef.current) clearTimeout(ttsSleepTimerRef.current); ttsSleepTimerRef.current = setTimeout(() => { void stopGeminiTts(); }, 15 * 60 * 1000); } },
+        { text: "30 分钟", onPress: () => { if (ttsSleepTimerRef.current) clearTimeout(ttsSleepTimerRef.current); ttsSleepTimerRef.current = setTimeout(() => { void stopGeminiTts(); }, 30 * 60 * 1000); } },
+        { text: "60 分钟", onPress: () => { if (ttsSleepTimerRef.current) clearTimeout(ttsSleepTimerRef.current); ttsSleepTimerRef.current = setTimeout(() => { void stopGeminiTts(); }, 60 * 60 * 1000); } },
+        { text: "取消定时", style: "cancel", onPress: () => { if (ttsSleepTimerRef.current) clearTimeout(ttsSleepTimerRef.current); ttsSleepTimerRef.current = null; } },
+      ]);
     };
     const startGeminiTts = async () => {
       ttsAutoAdvanceReadyRef.current = false;
@@ -2001,7 +2057,7 @@ export default function App() {
         };
 
         setTtsMessage(`Gemini 正在生成语音 · ${batches.length} 段`);
-        const initialCount = Math.min(2, batches.length);
+        const initialCount = Math.min(1, batches.length);
         const initialTracks = [];
         for (let index = 0; index < initialCount; index += 1) {
           if (generationId !== ttsGenerationIdRef.current) return;
@@ -2020,17 +2076,18 @@ export default function App() {
         controller.setSpeed(ttsSpeed);
         setTtsMessage(`已识别 ${Object.keys(speakerMap).length} 位角色，Gemini 正在准备后续语音`);
 
-        for (let index = initialCount; index < batches.length; index += 1) {
+        for (let offset = initialCount; offset < batches.length; offset += 2) {
           if (generationId !== ttsGenerationIdRef.current) return;
-          const uri = await generateBatch(batches[index]);
+          const indices = [offset, offset + 1].filter((index) => index < batches.length);
+          const uris = await Promise.all(indices.map((index) => generateBatch(batches[index])));
           if (generationId !== ttsGenerationIdRef.current) return;
-          controller.append([{
+          controller.append(uris.map((uri, position) => ({
             uri,
             bookTitle: currentBook.title,
             chapterTitle: activeChapter.title,
-            segmentIndex: index,
-          }]);
-          setTtsProgress(Math.round(((index + 1) / batches.length) * 100));
+            segmentIndex: indices[position],
+          })));
+          setTtsProgress(Math.round(((offset + indices.length) / batches.length) * 100));
         }
         if (generationId === ttsGenerationIdRef.current) {
           ttsAutoAdvanceReadyRef.current = true;
@@ -2040,6 +2097,7 @@ export default function App() {
         }
       } catch (error) {
         if (generationId !== ttsGenerationIdRef.current) return;
+        requestController.abort();
         ttsAutoAdvanceReadyRef.current = false;
         controller.finishQueue();
         setTtsGenerating(false);
@@ -2075,6 +2133,8 @@ export default function App() {
       ttsAutoResumeRef.current = false;
       ttsAutoResumeChapterRef.current = null;
       ttsAutoAdvanceReadyRef.current = false;
+      if (ttsSleepTimerRef.current) clearTimeout(ttsSleepTimerRef.current);
+      ttsSleepTimerRef.current = null;
       ttsGenerationIdRef.current += 1;
       ttsRequestControllerRef.current?.abort();
       ttsRequestControllerRef.current = null;
@@ -2151,8 +2211,7 @@ export default function App() {
         <StatusBar barStyle={readerTheme === "night" ? "light-content" : "dark-content"} />
         {readerChromeVisible && <View style={styles.readerHeader}>
           <Pressable onPress={closeReader}><Text style={styles.backText}>‹ 返回</Text></Pressable>
-          <Text style={[styles.readerHeaderTitle, readerTheme === "night" && styles.nightMuted]}>正在阅读</Text>
-          {!books.some((book) => book.id === currentBook.id) && <Pressable onPress={addCurrentBookToShelf}><Text style={styles.headerAction}>加入书架</Text></Pressable>}
+          <Pressable disabled={checkingSubscription} onPress={() => void scanCurrentBookSource(currentBook)}><Text style={[styles.headerAction, checkingSubscription && styles.disabledText]}>源</Text></Pressable>
           {onlineReading && (
             <Pressable disabled={checkingSubscription} onPress={() => { if (currentBook) void checkOnlineSubscription(currentBook, true); }}>
               <Text style={[styles.headerAction, checkingSubscription && styles.disabledText]}>{checkingSubscription ? "检查中…" : "检查更新"}</Text>
@@ -2165,20 +2224,14 @@ export default function App() {
         {showCatalog ? (
           <ScrollView contentContainerStyle={styles.catalogContent}>
             <Text style={[styles.catalogHeading, readerTheme === "night" && styles.nightText]}>章节目录</Text>
-            <Text style={[styles.catalogSub, readerTheme === "night" && styles.nightMuted]}>{currentBook.title} · 共 {activeChapterCount} 章{onlineReading ? "" : localReading ? "（本地导入）" : "（演示）"}</Text>
+            <Text style={[styles.catalogSub, readerTheme === "night" && styles.nightMuted]}>{currentBook.title} · 共 {activeChapterCount} 章</Text>
             {onlineReading && <View style={{ flexDirection: "row", gap: 8, marginBottom: 12 }}><Pressable style={[styles.themeButton, chapterSortOrder === "asc" && styles.modeButtonActive]} onPress={() => setChapterSortOrder("asc")}><Text style={styles.fontButtonText}>正序</Text></Pressable><Pressable style={[styles.themeButton, chapterSortOrder === "desc" && styles.modeButtonActive]} onPress={() => setChapterSortOrder("desc")}><Text style={styles.fontButtonText}>倒序</Text></Pressable></View>}
-            {onlineReading ? [...loadedChapters].sort((a, b) => chapterSortOrder === "asc" ? a.index - b.index : b.index - a.index).map((chapter, index) => (
-              <Pressable key={chapter.id} onPress={() => void openOnlineChapter(chapter)} style={[styles.chapterRow, readerTheme === "night" && styles.nightCard, index === activeChapterIndex && styles.chapterRowActive]}>
-                <Text style={[styles.chapterRowTitle, readerTheme === "night" && styles.nightText]}>{chapter.title}</Text>
-                <Text style={styles.chapterRowMeta}>{index === activeChapterIndex ? "正在阅读" : "在线章节"}</Text>
-              </Pressable>
-            )) : (localReading ? localChapters : SAMPLE_CHAPTERS).map((chapter, index) => (
-              <Pressable key={chapter.title + '-' + index} onPress={() => { saveReadingPosition(currentBook.id, index); setShowCatalog(false); }} style={[styles.chapterRow, readerTheme === "night" && styles.nightCard, index === activeChapterIndex && styles.chapterRowActive]}>
-                <Text style={[styles.chapterRowTitle, readerTheme === "night" && styles.nightText]}>{chapter.title}</Text>
-                <Text style={styles.chapterRowMeta}>{index === activeChapterIndex ? "正在阅读" : localReading ? "本地章节" : "演示章节"}</Text>
-              </Pressable>
-            ))}
-            {!onlineReading && !localReading && <Text style={[styles.catalogDisclaimer, readerTheme === "night" && styles.nightMuted]}>当前为内置演示目录。</Text>}
+            {[...(loadedChapters.length ? loadedChapters : currentBook.onlineChapters || [])].sort((a, b) => chapterSortOrder === "asc" ? a.index - b.index : b.index - a.index).map((chapter, index) => (
+               <Pressable key={chapter.id} onPress={() => void openOnlineChapter(chapter)} style={[styles.chapterRow, readerTheme === "night" && styles.nightCard, chapter.index === activeChapterIndex && styles.chapterRowActive]}>
+                 <Text style={[styles.chapterRowTitle, readerTheme === "night" && styles.nightText]}>{chapter.title}</Text>
+                 <Text style={styles.chapterRowMeta}>{index === activeChapterIndex ? "正在阅读" : "在线章节"}</Text>
+               </Pressable>
+             ))}
           </ScrollView>
         ) : (
           <Animated.View
@@ -2247,7 +2300,7 @@ export default function App() {
                 ...book,
                 readerParagraphIndex: nextIndex,
                 chapterIndex: activeChapterIndex,
-                onlineChapterId: onlineReading ? loadedChapters[activeChapterIndex]?.id : book.onlineChapterId,
+                onlineChapterId: onlineReading ? (loadedChapters[activeChapterIndex] || currentBook.onlineChapters?.[activeChapterIndex])?.id : book.onlineChapterId,
                 lastChapter: activeChapter.title,
                 progress: percent,
               })));
@@ -2392,7 +2445,7 @@ export default function App() {
                 </ScrollView>
                 <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
                   <Pressable onPress={() => void restartGeminiTts()}><Text style={{ color: "#829575", fontSize: 11, fontWeight: "700" }}>重新生成本章</Text></Pressable>
-                  <Pressable onPress={() => configureGeminiTts()}><Text style={{ color: readerTheme === "night" ? "#C2C9BB" : "#73796D", fontSize: 10 }}>{geminiTtsConfigured ? "Gemini 已连接 · 更换密钥" : "连接 Gemini"}</Text></Pressable>
+                  <Pressable onPress={() => configureGeminiTts()}><Text style={{ color: readerTheme === "night" ? "#C2C9BB" : "#73796D", fontSize: 10 }}>{geminiTtsConfigured ? "API Key 已保存 · 更换密钥" : "连接 Gemini"}</Text></Pressable>
                   <Pressable onPress={stopGeminiTts}><Text style={{ color: "#B56F62", fontSize: 11 }}>停止</Text></Pressable>
                   <Pressable onPress={() => {
                     const enabled = !ttsAutoNextChapter;
@@ -2448,7 +2501,6 @@ export default function App() {
             <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 22, paddingVertical: 12 }}>
               <Pressable onPress={() => setTtsFullScreenOpen(false)}><Text style={{ color: "#D7DED2", fontSize: 16 }}>⌄　返回阅读</Text></Pressable>
               <Text style={{ color: "#AEB9A8", fontSize: 12, fontWeight: "700" }}>正在听书</Text>
-              <Pressable onPress={() => configureGeminiTts()}><Text style={{ color: "#A9BB99", fontSize: 12 }}>语音设置</Text></Pressable>
             </View>
             <ScrollView contentContainerStyle={{ flexGrow: 1, alignItems: "center", paddingHorizontal: 24, paddingTop: 14, paddingBottom: 34 }}>
               {(() => {
@@ -2475,21 +2527,23 @@ export default function App() {
                 <Text style={{ color: "#9BA796", fontSize: 11 }}>{formatTtsTime(ttsPlaybackState.duration)}</Text>
               </View>
               {ttsGenerating && <View style={{ width: "100%", marginTop: 12 }}><View style={{ height: 3, backgroundColor: "#3A4438", borderRadius: 3, overflow: "hidden" }}><View style={{ height: 3, width: `${Math.max(2, ttsProgress)}%`, backgroundColor: "#A7C18F" }} /></View><Text style={{ color: "#AEB9A8", fontSize: 11, marginTop: 6 }}>{ttsMessage || "正在生成语音…"}</Text></View>}
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-around", width: "100%", marginTop: 30 }}>
-                <Pressable onPress={() => void getAudioPlaybackController().previous()}><Text style={{ color: "#E5EADF", fontSize: 25 }}>|◀</Text></Pressable>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", width: "100%", marginTop: 30 }}>
+                <Pressable onPress={() => void getAudioPlaybackController().seekTo(Math.max(0, ttsPlaybackState.currentTime - 15))}><Text style={{ color: "#E5EADF", fontSize: 13 }}>↶ 15秒</Text></Pressable>
+                <Pressable disabled={activeChapterIndex <= 0} onPress={() => changeChapter(-1)}><Text style={{ color: activeChapterIndex <= 0 ? "#657060" : "#E5EADF", fontSize: 22 }}>|◀</Text></Pressable>
                 <Pressable onPress={() => void toggleGeminiTts()} style={{ width: 70, height: 70, borderRadius: 35, backgroundColor: "#A7C18F", alignItems: "center", justifyContent: "center" }}><Text style={{ color: "#1D261B", fontSize: 29, fontWeight: "800" }}>{ttsPlaybackState.playing ? "Ⅱ" : "▶"}</Text></Pressable>
-                <Pressable onPress={() => void getAudioPlaybackController().next()}><Text style={{ color: "#E5EADF", fontSize: 25 }}>▶|</Text></Pressable>
+                <Pressable disabled={activeChapterIndex >= activeChapterCount - 1} onPress={() => changeChapter(1)}><Text style={{ color: activeChapterIndex >= activeChapterCount - 1 ? "#657060" : "#E5EADF", fontSize: 22 }}>▶|</Text></Pressable>
+                <Pressable onPress={() => void getAudioPlaybackController().seekTo(Math.min(ttsPlaybackState.duration || ttsPlaybackState.currentTime + 15, ttsPlaybackState.currentTime + 15))}><Text style={{ color: "#E5EADF", fontSize: 13 }}>15秒 ↷</Text></Pressable>
               </View>
-              <View style={{ flexDirection: "row", justifyContent: "center", gap: 10, marginTop: 30, flexWrap: "wrap" }}>
-                {[0.8, 1, 1.2, 1.5, 1.8, 2].map((speed) => (
-                  <Pressable key={speed} onPress={() => { setTtsSpeed(speed); getAudioPlaybackController().setSpeed(speed); }} style={{ paddingHorizontal: 13, paddingVertical: 8, borderRadius: 18, backgroundColor: ttsSpeed === speed ? "#A7C18F" : "#303A30" }}>
-                    <Text style={{ color: ttsSpeed === speed ? "#1D261B" : "#D8E0D2", fontSize: 12, fontWeight: "700" }}>{speed}×</Text>
-                  </Pressable>
-                ))}
-              </View>
-              <View style={{ width: "100%", flexDirection: "row", justifyContent: "space-between", marginTop: 28 }}>
-                <Pressable onPress={() => { setTtsFullScreenOpen(false); changeChapter(-1); }} disabled={activeChapterIndex <= 0}><Text style={{ color: activeChapterIndex <= 0 ? "#657060" : "#C9D4C0", fontSize: 13 }}>上一章</Text></Pressable>
-                <Pressable onPress={() => { setTtsFullScreenOpen(false); changeChapter(1); }} disabled={activeChapterIndex >= activeChapterCount - 1}><Text style={{ color: activeChapterIndex >= activeChapterCount - 1 ? "#657060" : "#C9D4C0", fontSize: 13 }}>下一章</Text></Pressable>
+              <View style={{ width: "100%", flexDirection: "row", justifyContent: "space-between", marginTop: 28, paddingHorizontal: 4 }}>
+                <Pressable onPress={() => { setTtsFullScreenOpen(false); setShowCatalog(true); }}><Text style={{ color: "#C9D4C0", fontSize: 13 }}>目录</Text></Pressable>
+                <Pressable onPress={scheduleTtsSleepTimer}><Text style={{ color: "#C9D4C0", fontSize: 13 }}>定时</Text></Pressable>
+                <Pressable onPress={() => void cycleDefaultVoice()}><Text style={{ color: "#C9D4C0", fontSize: 13 }}>音色 · {voiceLabel(ttsDefaultVoiceId)}</Text></Pressable>
+                <Pressable onPress={() => {
+                  const speeds = [0.8, 1, 1.2, 1.5, 1.8, 2];
+                  const nextSpeed = speeds[(speeds.indexOf(ttsSpeed) + 1) % speeds.length];
+                  setTtsSpeed(nextSpeed);
+                  getAudioPlaybackController().setSpeed(nextSpeed);
+                }}><Text style={{ color: "#C9D4C0", fontSize: 13 }}>语速 · {ttsSpeed}×</Text></Pressable>
               </View>
               <View style={{ width: "100%", borderTopWidth: 1, borderTopColor: "#384137", marginTop: 26, paddingTop: 16 }}>
                 <Text style={{ color: "#DCE4D6", fontSize: 13, fontWeight: "700", marginBottom: 12 }}>角色音色</Text>
@@ -2501,10 +2555,52 @@ export default function App() {
                   <Pressable onPress={() => { const enabled = !ttsAutoNextChapter; setTtsAutoNextChapter(enabled); void AsyncStorage.setItem(TTS_AUTO_NEXT_CHAPTER_STORAGE_KEY, enabled ? "1" : "0"); }}><Text style={{ color: "#AFC29E", fontSize: 12 }}>自动下一章：{ttsAutoNextChapter ? "开" : "关"}</Text></Pressable>
                   <Pressable onPress={stopGeminiTts}><Text style={{ color: "#D28C7E", fontSize: 12 }}>停止播放</Text></Pressable>
                 </View>
-                <Text style={{ color: "#899585", fontSize: 10, marginTop: 14, textAlign: "center" }}>{geminiTtsConfigured ? "Gemini 在线语音已连接" : "尚未连接 Gemini API Key"}</Text>
+                <Text style={{ color: "#899585", fontSize: 10, marginTop: 14, textAlign: "center" }}>{geminiTtsConfigured ? "Gemini API Key 已保存" : "尚未连接 Gemini API Key"}</Text>
               </View>
             </ScrollView>
           </SafeAreaView>
+        </Modal>
+        <Modal
+          visible={geminiKeyModalVisible}
+          transparent
+          animationType="fade"
+          presentationStyle="overFullScreen"
+          onShow={() => geminiKeyInputRef.current?.focus()}
+          onRequestClose={() => { setGeminiKeyModalVisible(false); geminiKeyAfterSaveRef.current = null; }}
+        >
+          <KeyboardAvoidingView
+            behavior={Platform.OS === "ios" ? "padding" : undefined}
+            style={{ flex: 1, justifyContent: "center", paddingHorizontal: 24, backgroundColor: "rgba(0,0,0,0.58)" }}
+          >
+            <View style={{ backgroundColor: "#F8F7F3", borderRadius: 20, padding: 22, gap: 14 }}>
+              <Text style={{ color: "#30362D", fontSize: 19, fontWeight: "800" }}>连接 Gemini 在线听书</Text>
+              <Text style={{ color: "#68705F", fontSize: 13, lineHeight: 20 }}>粘贴 Google AI Studio Gemini API Key。密钥只保存在这台 iPhone 的安全钥匙串中，不会写入订阅源或 GitHub。</Text>
+              <TextInput
+                ref={geminiKeyInputRef}
+                value={geminiKeyDraft}
+                onChangeText={setGeminiKeyDraft}
+                placeholder="粘贴 Gemini API Key"
+                placeholderTextColor="#92978C"
+                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                spellCheck={false}
+                keyboardType="default"
+                returnKeyType="done"
+                onSubmitEditing={() => void saveGeminiTtsKey()}
+                selectTextOnFocus={false}
+                style={{ minHeight: 48, borderWidth: 1, borderColor: "#C9D0C2", borderRadius: 12, paddingHorizontal: 13, color: "#30362D", backgroundColor: "#FFFFFF", fontSize: 14 }}
+              />
+              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 10 }}>
+                <Pressable onPress={() => { setGeminiKeyModalVisible(false); geminiKeyAfterSaveRef.current = null; }} style={{ paddingHorizontal: 16, paddingVertical: 11 }}>
+                  <Text style={{ color: "#68705F", fontWeight: "700" }}>取消</Text>
+                </Pressable>
+                <Pressable disabled={!geminiKeyDraft.trim() || geminiKeySaving} onPress={() => void saveGeminiTtsKey()} style={{ paddingHorizontal: 18, paddingVertical: 11, borderRadius: 12, backgroundColor: !geminiKeyDraft.trim() || geminiKeySaving ? "#AAB2A2" : "#65745D" }}>
+                  <Text style={{ color: "#FFFFFF", fontWeight: "800" }}>{geminiKeySaving ? "保存中…" : "保存并继续"}</Text>
+                </Pressable>
+              </View>
+            </View>
+          </KeyboardAvoidingView>
         </Modal>
       </SafeAreaView>
     );
