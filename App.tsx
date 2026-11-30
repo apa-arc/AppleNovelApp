@@ -1968,7 +1968,7 @@ export default function App() {
         setGeminiTtsConfigured(true);
         setGeminiKeyModalVisible(false);
         setGeminiKeyDraft("");
-        setTtsMessage("Gemini 已连接，可以开始在线多角色朗读");
+        setTtsMessage("Gemini API Key 已安全保存，可以开始在线多角色朗读");
         const afterSave = geminiKeyAfterSaveRef.current;
         geminiKeyAfterSaveRef.current = null;
         afterSave?.();
@@ -2445,7 +2445,7 @@ export default function App() {
                 </ScrollView>
                 <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
                   <Pressable onPress={() => void restartGeminiTts()}><Text style={{ color: "#829575", fontSize: 11, fontWeight: "700" }}>重新生成本章</Text></Pressable>
-                  <Pressable onPress={() => configureGeminiTts()}><Text style={{ color: readerTheme === "night" ? "#C2C9BB" : "#73796D", fontSize: 10 }}>{geminiTtsConfigured ? "Gemini 已连接 · 更换密钥" : "连接 Gemini"}</Text></Pressable>
+                  <Pressable onPress={() => configureGeminiTts()}><Text style={{ color: readerTheme === "night" ? "#C2C9BB" : "#73796D", fontSize: 10 }}>{geminiTtsConfigured ? "API Key 已保存 · 更换密钥" : "连接 Gemini"}</Text></Pressable>
                   <Pressable onPress={stopGeminiTts}><Text style={{ color: "#B56F62", fontSize: 11 }}>停止</Text></Pressable>
                   <Pressable onPress={() => {
                     const enabled = !ttsAutoNextChapter;
@@ -2555,7 +2555,7 @@ export default function App() {
                   <Pressable onPress={() => { const enabled = !ttsAutoNextChapter; setTtsAutoNextChapter(enabled); void AsyncStorage.setItem(TTS_AUTO_NEXT_CHAPTER_STORAGE_KEY, enabled ? "1" : "0"); }}><Text style={{ color: "#AFC29E", fontSize: 12 }}>自动下一章：{ttsAutoNextChapter ? "开" : "关"}</Text></Pressable>
                   <Pressable onPress={stopGeminiTts}><Text style={{ color: "#D28C7E", fontSize: 12 }}>停止播放</Text></Pressable>
                 </View>
-                <Text style={{ color: "#899585", fontSize: 10, marginTop: 14, textAlign: "center" }}>{geminiTtsConfigured ? "Gemini 在线语音已连接" : "尚未连接 Gemini API Key"}</Text>
+                <Text style={{ color: "#899585", fontSize: 10, marginTop: 14, textAlign: "center" }}>{geminiTtsConfigured ? "Gemini API Key 已保存" : "尚未连接 Gemini API Key"}</Text>
               </View>
             </ScrollView>
           </SafeAreaView>
@@ -2596,7 +2596,7 @@ export default function App() {
                   <Text style={{ color: "#68705F", fontWeight: "700" }}>取消</Text>
                 </Pressable>
                 <Pressable disabled={!geminiKeyDraft.trim() || geminiKeySaving} onPress={() => void saveGeminiTtsKey()} style={{ paddingHorizontal: 18, paddingVertical: 11, borderRadius: 12, backgroundColor: !geminiKeyDraft.trim() || geminiKeySaving ? "#AAB2A2" : "#65745D" }}>
-                  <Text style={{ color: "#FFFFFF", fontWeight: "800" }}>{geminiKeySaving ? "保存中…" : "连接并保存"}</Text>
+                  <Text style={{ color: "#FFFFFF", fontWeight: "800" }}>{geminiKeySaving ? "保存中…" : "保存并继续"}</Text>
                 </Pressable>
               </View>
             </View>
