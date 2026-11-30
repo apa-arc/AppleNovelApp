@@ -25,7 +25,8 @@ on:
           - "1.1.8"
           - "1.1.9"
           - "1.2.0"
-        default: "1.2.0"
+          - "1.2.1"
+        default: "1.2.1"
       publish_release:
         description: Publish a public GitHub Release (requires main branch)
         required: true
@@ -50,7 +51,7 @@ jobs:
 
       - name: Restrict release builds to their version branch
         env:
-          RELEASE_VERSION: ${{ inputs.release_version || '1.2.0' }}
+          RELEASE_VERSION: ${{ inputs.release_version || '1.2.1' }}
           PUBLISH_RELEASE: ${{ github.event_name == 'push' || inputs.publish_release }}
         run: |
           if [ "$PUBLISH_RELEASE" = "true" ]; then
