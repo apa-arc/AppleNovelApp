@@ -34,7 +34,7 @@ test("builds two-speaker dialogue with explicit speaker labels and stable voice 
   ]);
   assert.match(request.input, /Speaker1: 你来了。/);
   assert.match(request.input, /Speaker2: 我一直在等你。/);
-  assert.match(request.input, /不读出说话人标签/);
+  assert.match(request.input, /without speaking the labels/);
 });
 
 test("rejects more than two speakers in a single request", () => {
