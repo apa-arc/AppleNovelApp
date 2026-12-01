@@ -9,6 +9,7 @@ on:
       - main
     paths:
       - .github/workflows/publish-update.yml
+      - App.tsx
   workflow_dispatch:
     inputs:
       message:
@@ -26,7 +27,7 @@ concurrency:
 
 jobs:
   publish:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[publish-ota]')
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[publish-ota]') || contains(join(github.event.head_commit.modified, ','), 'App.tsx') || contains(join(github.event.head_commit.added, ','), 'App.tsx')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
