@@ -1,6 +1,7 @@
 name: Publish OTA update
 # v1.2.0 production OTA trigger
 # Gemini Key persistence OTA trigger
+# Production OTA can also be triggered by a dedicated [publish-ota] commit on main.
 
 on:
   push:
