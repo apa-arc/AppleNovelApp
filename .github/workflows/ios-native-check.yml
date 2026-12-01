@@ -55,12 +55,14 @@ jobs:
           APP_UPDATE_CHANNEL: production
         run: npx expo prebuild --platform ios --clean
 
-      - name: Verify iOS background download callback
+      - name: Verify iOS background audio configuration
         shell: bash
         run: |
           set -euo pipefail
-          grep -R --include='AppDelegate*' -q 'handleEventsForBackgroundURLSession' ios
-          grep -R --include='AppDelegate*' -q 'setCompletionHandlerWithIdentifier' ios
+          INFO_PLIST="$(find ios -maxdepth 3 -name Info.plist -not -path '*/Pods/*' -print -quit)"
+          test -n "$INFO_PLIST"
+          /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' "$INFO_PLIST" | grep -Eq '(^|[[:space:]])audio($|[[:space:]])'
+          echo "Background audio mode is present in $INFO_PLIST"
 
       - name: Install iOS pods
         env:
