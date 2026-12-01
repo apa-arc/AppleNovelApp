@@ -15,7 +15,7 @@ import { lookupQQReaderCover } from "./src/qq-reader-cover";
 import { cacheCoverImage } from "./src/cover-cache";
 import { compareChapterUpdates } from "./src/subscription";
 import { DEFAULT_READER_SETTINGS, normalizeReaderSettings, type PageTurnMode, type ReaderSettings, type ReaderTheme } from "./src/reader-settings";
-import { getReadingParagraphIndex, getReadingScrollOffset, splitReadingText } from "./src/reading-progress";
+import { getReadingParagraphIndex, getReadingScrollOffset, splitReadingText, getMatchingReadingParagraphIndex } from "./src/reading-progress";
 import { getOrFetchChapterContent, prefetchNextChapters } from "./src/chapter-cache";
 import { normalizeReadingHistory, upsertReadingHistory, type ReadingHistoryEntry } from "./src/reading-history";
 import { buildSpeakerVoiceMap, splitTextForMultiVoice } from "./src/speaker-assignment";
@@ -1734,6 +1734,7 @@ export default function App() {
     const previousChapterTitle = onlineReading ? onlineChapterTitle : book.lastChapter || "";
     const oldChapterIndex = onlineReading ? onlineChapterIndex : book.chapterIndex || 0;
     const previousParagraphIndex = onlineReading ? readerParagraphIndex : book.readerParagraphIndex || 0;
+    const previousChapterContent = onlineReading ? onlineChapterContent : "";
     const shouldResumeTts = ttsPlaybackState.playing || ttsGenerating;
     setSwitchingSourceId(source.id);
     setSourcePickerMessage("正在读取所选来源的目录和当前章节…");
@@ -1753,8 +1754,7 @@ export default function App() {
         : Math.min(Math.max(0, oldChapterIndex), chapters.length - 1);
       const chapter = chapters[targetIndex];
       const content = await fetchNovelChapterContent(source, chapter, getSourceClient(source));
-      const paragraphs = splitReadingText(content.content);
-      const targetParagraphIndex = Math.min(Math.max(0, previousParagraphIndex), Math.max(0, paragraphs.length - 1));
+      const targetParagraphIndex = getMatchingReadingParagraphIndex(previousChapterContent, previousParagraphIndex, content.content);
 
       const allOptions = [...sourcePickerOptions.filter((item) => item.summary.sourceId !== source.id), option]
         .sort((a, b) => a.latencyMs - b.latencyMs);
