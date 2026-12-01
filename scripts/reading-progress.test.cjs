@@ -27,17 +27,17 @@ test("single paragraph and empty scroll ranges are safe", () => {
 
 
 test("source switching keeps the paragraph when the same text exists in the new source", () => {
-  const previous = "第一段内容。\\n\\n第二段作为当前位置。\\n\\n第三段内容。";
-  const next = "新来源的前言。\\n\\n第一段内容。\\n\\n第二段作为当前位置。\\n\\n第三段内容。";
+  const previous = "第一段内容。\n\n第二段作为当前位置。\n\n第三段内容。";
+  const next = "新来源的前言。\n\n第一段内容。\n\n第二段作为当前位置。\n\n第三段内容。";
   assert.equal(getMatchingReadingParagraphIndex(previous, 1, next), 2);
 });
 
 test("source switching falls back to the relative position when the paragraph changed", () => {
-  const previous = "旧段一。\\n\\n旧段二。\\n\\n旧段三。";
-  const next = "新段一。\\n\\n新段二。\\n\\n新段三。\\n\\n新段四。";
+  const previous = "旧段一。\n\n旧段二。\n\n旧段三。";
+  const next = "新段一。\n\n新段二。\n\n新段三。\n\n新段四。";
   assert.equal(getMatchingReadingParagraphIndex(previous, 1, next), 2);
 });
 
 test("source switching preserves the stored paragraph index without old chapter text", () => {
-  assert.equal(getMatchingReadingParagraphIndex("", 2, "新段一。\\n\\n新段二。\\n\\n新段三。\\n\\n新段四。"), 2);
+  assert.equal(getMatchingReadingParagraphIndex("", 2, "新段一。\n\n新段二。\n\n新段三。\n\n新段四。"), 2);
 });
