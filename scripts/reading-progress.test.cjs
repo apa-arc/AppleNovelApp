@@ -37,3 +37,7 @@ test("source switching falls back to the relative position when the paragraph ch
   const next = "新段一。\\n\\n新段二。\\n\\n新段三。\\n\\n新段四。";
   assert.equal(getMatchingReadingParagraphIndex(previous, 1, next), 2);
 });
+
+test("source switching preserves the stored paragraph index without old chapter text", () => {
+  assert.equal(getMatchingReadingParagraphIndex("", 2, "新段一。\\n\\n新段二。\\n\\n新段三。\\n\\n新段四。"), 2);
+});
