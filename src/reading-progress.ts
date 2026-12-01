@@ -34,6 +34,7 @@ export function getMatchingReadingParagraphIndex(
   const previous = splitReadingText(previousContent);
   const next = splitReadingText(nextContent);
   if (next.length === 0) return 0;
+  if (previous.length === 0) return Math.min(next.length - 1, Math.max(0, Math.floor(previousParagraphIndex)));
   const fallback = Math.min(
     next.length - 1,
     Math.max(0, Math.round((Math.max(0, previousParagraphIndex) / Math.max(1, previous.length - 1)) * (next.length - 1))),
