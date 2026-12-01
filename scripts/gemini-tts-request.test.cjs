@@ -5,6 +5,7 @@ const {
   groupGeminiTtsParts,
   extractGeminiTtsAudio,
   formatGeminiTtsHttpError,
+  GeminiTtsRateLimitError,
 } = require("../.test-build/tts/gemini-request.js");
 
 test("builds a single-speaker Mandarin narration request", () => {
@@ -66,6 +67,7 @@ test("HTTP 429 stops with an explicit free-tier message", () => {
   const error = formatGeminiTtsHttpError(429);
   assert.match(error.message, /免费额度/);
   assert.match(error.message, /不会自动切换付费接口/);
+  assert.ok(error instanceof GeminiTtsRateLimitError);
 });
 
 test("splits more than two roles into safe sequential requests", () => {
