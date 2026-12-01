@@ -111,6 +111,7 @@ const TTS_DEFAULT_VOICE_STORAGE_KEY = "@private_novel/tts_default_voice_v1";
 const TTS_AUTO_NEXT_CHAPTER_STORAGE_KEY = "@private_novel/tts_auto_next_chapter_v1";
 type SearchSourceOption = { summary: NovelSummary; latencyMs: number; chapterCount?: number | null; chapterError?: string };
 type SearchNovelGroup = { id: string; title: string; author: string; description: string; coverUrl?: string; cachedCoverUri?: string; sources: SearchSourceOption[] };
+type CurrentBookSourceOption = SearchSourceOption & { sourceName: string };
 type SearchLogEntry = { id: string; sourceId: string; sourceName: string; keyword: string; ok: boolean; resultCount: number; error?: string; searchedAt: number };
 const HOT_SEARCH_TERMS = ["斗罗大陆", "斗破苍穹", "凡人修仙传", "仙逆", "遮天", "诡秘之主", "全职高手"];
 
@@ -308,6 +309,11 @@ export default function App() {
   const [chapterSortOrder, setChapterSortOrder] = useState<"asc" | "desc">("asc");
   const [selectedSearchNovel, setSelectedSearchNovel] = useState<SearchNovelGroup | null>(null);
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
+  const [showSourcePicker, setShowSourcePicker] = useState(false);
+  const [sourcePickerLoading, setSourcePickerLoading] = useState(false);
+  const [sourcePickerOptions, setSourcePickerOptions] = useState<CurrentBookSourceOption[]>([]);
+  const [sourcePickerMessage, setSourcePickerMessage] = useState("");
+  const [switchingSourceId, setSwitchingSourceId] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchSourceMetrics, setSearchSourceMetrics] = useState<Record<string, SearchPerformanceMetric>>({});
   const searchRequestIdRef = useRef(0);
@@ -1668,90 +1674,146 @@ export default function App() {
       Alert.alert("没有可用书源", "请先在「源」页面启用订阅源。");
       return;
     }
-    const previousChapterTitle = onlineReading ? onlineChapterTitle : book.lastChapter || "";
-    const shouldResumeTts = ttsPlaybackState.playing || ttsGenerating;
-    const controller = new AbortController();
-    setCheckingSubscription(true);
-    setTtsMessage("正在扫描当前小说的可用书源…");
-    let lastError = "没有书源返回匹配的小说。";
-    try {
-      for (const source of candidates) {
+
+    setShowSourcePicker(true);
+    setSourcePickerLoading(true);
+    setSourcePickerOptions([]);
+    setSourcePickerMessage("正在扫描这本小说在已启用书源中的匹配结果…");
+    const normalizedTitle = normalizeNovelTitle(book.title);
+    const matches: CurrentBookSourceOption[] = [];
+    let completed = 0;
+    let failed = 0;
+    let nextIndex = 0;
+
+    const worker = async () => {
+      while (nextIndex < candidates.length) {
+        const source = candidates[nextIndex++];
         try {
-          const searchStartedAt = Date.now();
-          const page = await searchNovelSource(source, book.title, getSourceClient(source), controller.signal);
-          const latencyMs = Date.now() - searchStartedAt;
-          const normalizedTitle = normalizeNovelTitle(book.title);
+          const startedAt = Date.now();
+          const page = await searchNovelSource(source, book.title, getSourceClient(source));
+          const latencyMs = Date.now() - startedAt;
           const match = page.items.find((item) => normalizeNovelTitle(item.title) === normalizedTitle)
             || page.items.find((item) => normalizeNovelTitle(item.title).includes(normalizedTitle));
-          if (!match) continue;
-          const [chapters, detail] = await Promise.all([
-            fetchNovelChapterList(source, match, getSourceClient(source)),
-            fetchNovelDetail(source, match, getSourceClient(source)).catch(() => null),
-          ]);
-          if (!chapters.length) throw new Error("该源没有返回章节目录");
-          const oldChapterIndex = onlineReading ? onlineChapterIndex : book.chapterIndex || 0;
-          const matchedIndex = previousChapterTitle
-            ? chapters.findIndex((item) => normalizeNovelTitle(item.title) === normalizeNovelTitle(previousChapterTitle))
-            : -1;
-          const targetIndex = matchedIndex >= 0 ? matchedIndex : Math.min(Math.max(0, oldChapterIndex), chapters.length - 1);
-          const chapter = chapters[targetIndex];
-          const content = await fetchNovelChapterContent(source, chapter, getSourceClient(source));
-          const group: SearchNovelGroup = {
-            id: getOnlineBookId(match.title, match.author),
-            title: match.title,
-            author: match.author,
-            description: match.description,
-            coverUrl: detail?.coverUrl || match.coverUrl,
-            sources: [{ summary: match, latencyMs }],
-          };
-          cancelTtsForChapterSwitch();
-          if (shouldResumeTts) {
-            ttsAutoResumeRef.current = true;
-            ttsAutoResumeChapterRef.current = targetIndex;
+          if (match) {
+            matches.push({ summary: match, latencyMs, sourceName: source.name });
+            matches.sort((a, b) => a.latencyMs - b.latencyMs);
+            setSourcePickerOptions([...matches]);
           }
-          const updatedBook: Book = {
-            ...book,
-            title: match.title,
-            author: match.author,
-            description: match.description,
-            onlineSourceId: source.id,
-            onlineSourceName: source.name,
-            onlineSummary: match,
-            onlineChapters: chapters,
-            onlineChapterId: chapter.id,
-            chapterIndex: targetIndex,
-            lastChapter: chapter.title,
-            coverUrl: book.coverUrl || detail?.coverUrl || match.coverUrl,
-            coverCandidates: [...new Set([...(book.coverCandidates || []), detail?.coverUrl, match.coverUrl].filter((url): url is string => !!url))],
-            progress: Math.round(((targetIndex + 1) / chapters.length) * 100),
-          };
-          setSelectedSearchNovel(group);
-          setSelectedSourceId(source.id);
-          setLoadedNovelDetail(detail);
-          setLoadedChapters(chapters);
-          setOnlineChapterIndex(targetIndex);
-          setOnlineChapterTitle(content.title || chapter.title);
-          setOnlineChapterContent(content.content);
-          setOnlineReading(true);
-          setReaderParagraphIndex(0);
-          setReaderContentHeight(0);
-          restoreReaderPositionRef.current = true;
-          setSelectedBook(updatedBook);
-          setBooks((current) => current.some((item) => item.id === updatedBook.id)
-            ? current.map((item) => item.id === updatedBook.id ? updatedBook : item)
-            : [...current, updatedBook]);
-          recordReading(updatedBook, chapter.title, targetIndex, updatedBook.progress);
-          setShowCatalog(false);
-          setTtsMessage("已自动保存书源：" + source.name + "，阅读与听书已同步到 " + chapter.title);
-          return;
-        } catch (error) {
-          lastError = error instanceof Error ? error.message : String(error);
+          setSearchSourceMetrics((current) => ({
+            ...current,
+            [source.id]: updateSearchPerformanceMetric(current[source.id], source.id, latencyMs, true, page.items.length, Date.now()),
+          }));
+        } catch {
+          failed += 1;
+        } finally {
+          completed += 1;
+          setSourcePickerMessage(`已扫描 ${completed}/${candidates.length} 个书源，找到 ${matches.length} 个匹配来源${failed ? `，${failed} 个请求失败` : ""}。`);
         }
       }
-      Alert.alert("书源扫描未完成", lastError);
-      setTtsMessage("未找到可切换的可用书源");
+    };
+
+    try {
+      await Promise.all(Array.from({ length: Math.min(3, candidates.length) }, () => worker()));
+      if (matches.length === 0) {
+        setSourcePickerMessage("没有找到匹配的可用来源。可以检查书源是否启用，或稍后重新扫描。");
+      } else {
+        setSourcePickerMessage(`扫描完成：找到 ${matches.length} 个可选来源。请选择要用于这本书的来源。`);
+      }
     } finally {
-      setCheckingSubscription(false);
+      setSourcePickerLoading(false);
+    }
+  };
+
+  const chooseCurrentBookSource = async (book: Book, option: CurrentBookSourceOption) => {
+    const source = sources.find((item) => item.id === option.summary.sourceId && item.enabled);
+    if (!source) {
+      setSourcePickerMessage("这个书源当前未启用，请先到书源管理中启用。");
+      return;
+    }
+
+    const previousChapterTitle = onlineReading ? onlineChapterTitle : book.lastChapter || "";
+    const oldChapterIndex = onlineReading ? onlineChapterIndex : book.chapterIndex || 0;
+    const previousParagraphIndex = onlineReading ? readerParagraphIndex : book.readerParagraphIndex || 0;
+    const shouldResumeTts = ttsPlaybackState.playing || ttsGenerating;
+    setSwitchingSourceId(source.id);
+    setSourcePickerMessage("正在读取所选来源的目录和当前章节…");
+
+    try {
+      const [chapters, detail] = await Promise.all([
+        fetchNovelChapterList(source, option.summary, getSourceClient(source)),
+        fetchNovelDetail(source, option.summary, getSourceClient(source)).catch(() => null),
+      ]);
+      if (!chapters.length) throw new Error("该来源没有返回章节目录。");
+
+      const matchedIndex = previousChapterTitle
+        ? chapters.findIndex((item) => normalizeNovelTitle(item.title) === normalizeNovelTitle(previousChapterTitle))
+        : -1;
+      const targetIndex = matchedIndex >= 0
+        ? matchedIndex
+        : Math.min(Math.max(0, oldChapterIndex), chapters.length - 1);
+      const chapter = chapters[targetIndex];
+      const content = await fetchNovelChapterContent(source, chapter, getSourceClient(source));
+      const paragraphs = splitReadingText(content.content);
+      const targetParagraphIndex = Math.min(Math.max(0, previousParagraphIndex), Math.max(0, paragraphs.length - 1));
+
+      const allOptions = [...sourcePickerOptions.filter((item) => item.summary.sourceId !== source.id), option]
+        .sort((a, b) => a.latencyMs - b.latencyMs);
+      const group: SearchNovelGroup = {
+        id: getOnlineBookId(option.summary.title, option.summary.author),
+        title: option.summary.title,
+        author: option.summary.author,
+        description: option.summary.description,
+        coverUrl: detail?.coverUrl || option.summary.coverUrl,
+        sources: allOptions,
+      };
+
+      cancelTtsForChapterSwitch();
+      if (shouldResumeTts) {
+        ttsAutoResumeRef.current = true;
+        ttsAutoResumeChapterRef.current = targetIndex;
+      }
+
+      const updatedBook: Book = {
+        ...book,
+        title: option.summary.title,
+        author: option.summary.author,
+        description: detail?.description || option.summary.description,
+        onlineSourceId: source.id,
+        onlineSourceName: source.name,
+        onlineSummary: option.summary,
+        onlineChapters: chapters,
+        onlineChapterId: chapter.id,
+        chapterIndex: targetIndex,
+        lastChapter: chapter.title,
+        readerParagraphIndex: targetParagraphIndex,
+        coverUrl: book.coverUrl || detail?.coverUrl || option.summary.coverUrl,
+        coverCandidates: [...new Set([...(book.coverCandidates || []), detail?.coverUrl, option.summary.coverUrl].filter((url): url is string => !!url))],
+        progress: Math.round(((targetIndex + 1) / chapters.length) * 100),
+      };
+
+      setSelectedSearchNovel(group);
+      setSelectedSourceId(source.id);
+      setLoadedNovelDetail(detail);
+      setLoadedChapters(chapters);
+      setOnlineChapterIndex(targetIndex);
+      setOnlineChapterTitle(content.title || chapter.title);
+      setOnlineChapterContent(content.content);
+      setOnlineReading(true);
+      setReaderParagraphIndex(targetParagraphIndex);
+      setReaderContentHeight(0);
+      restoreReaderPositionRef.current = true;
+      setSelectedBook(updatedBook);
+      setBooks((current) => current.some((item) => item.id === updatedBook.id)
+        ? current.map((item) => item.id === updatedBook.id ? updatedBook : item)
+        : [...current, updatedBook]);
+      recordReading(updatedBook, chapter.title, targetIndex, updatedBook.progress);
+      setShowCatalog(false);
+      setShowSourcePicker(false);
+      setTtsMessage(`已切换并保存书源：${source.name} · ${chapter.title}`);
+    } catch (error) {
+      setSourcePickerMessage(error instanceof Error ? error.message : "切换书源失败，请选择其他来源。");
+    } finally {
+      setSwitchingSourceId(null);
     }
   };
 
@@ -2280,14 +2342,55 @@ export default function App() {
     return (
       <SafeAreaView style={[styles.safe, { backgroundColor: readerBackground }]}>
         <StatusBar barStyle={readerTheme === "night" ? "light-content" : "dark-content"} />
+        <Modal
+          visible={showSourcePicker}
+          animationType="slide"
+          presentationStyle="fullScreen"
+          onRequestClose={() => { if (!switchingSourceId) setShowSourcePicker(false); }}
+        >
+          <SafeAreaView style={{ flex: 1, backgroundColor: readerTheme === "night" ? "#171A16" : "#F8F7F3" }}>
+            <View style={{ minHeight: 58, paddingHorizontal: 18, flexDirection: "row", alignItems: "center", justifyContent: "space-between", borderBottomWidth: 1, borderBottomColor: readerTheme === "night" ? "#343A32" : "#E7E6DF" }}>
+              <Pressable disabled={switchingSourceId !== null} onPress={() => setShowSourcePicker(false)}><Text style={{ color: readerTheme === "night" ? "#E8E8E2" : "#45483F", fontSize: 16 }}>‹ 返回阅读</Text></Pressable>
+              <Text style={{ color: readerTheme === "night" ? "#F0F0EA" : "#252820", fontSize: 17, fontWeight: "700" }}>选择本书来源</Text>
+              <Pressable disabled={sourcePickerLoading || switchingSourceId !== null} onPress={() => void scanCurrentBookSource(currentBook)}><Text style={{ color: "#718365", fontSize: 15, fontWeight: "700" }}>重新扫描</Text></Pressable>
+            </View>
+            <View style={{ paddingHorizontal: 18, paddingTop: 18, paddingBottom: 12 }}>
+              <Text style={{ color: readerTheme === "night" ? "#F0F0EA" : "#252820", fontSize: 20, fontWeight: "700" }}>{currentBook.title}</Text>
+              <Text style={{ color: readerTheme === "night" ? "#A9ADA4" : "#77796F", fontSize: 13, marginTop: 5 }}>{currentBook.author || "作者未知"}</Text>
+              <Text style={{ color: readerTheme === "night" ? "#A9ADA4" : "#77796F", fontSize: 13, marginTop: 12 }}>{currentBook.onlineSourceName ? `当前来源：${currentBook.onlineSourceName}` : "当前尚未绑定在线来源"}</Text>
+            </View>
+            <View style={{ paddingHorizontal: 18, paddingBottom: 10 }}>
+              <Text style={{ color: readerTheme === "night" ? "#A9ADA4" : "#77796F", fontSize: 13 }}>{sourcePickerMessage}</Text>
+              {sourcePickerLoading && <View style={{ flexDirection: "row", alignItems: "center", gap: 9, marginTop: 12 }}><ActivityIndicator color="#718365" /><Text style={{ color: readerTheme === "night" ? "#D5D8D0" : "#65685F", fontSize: 13 }}>正在扫描已启用书源…</Text></View>}
+            </View>
+            <ScrollView contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 28 }}>
+              {sourcePickerOptions.map((option) => {
+                const active = option.summary.sourceId === currentBook.onlineSourceId;
+                const switching = switchingSourceId === option.summary.sourceId;
+                return (
+                  <Pressable
+                    key={option.summary.sourceId}
+                    disabled={switchingSourceId !== null}
+                    onPress={() => void chooseCurrentBookSource(currentBook, option)}
+                    style={{ padding: 15, marginTop: 10, borderRadius: 14, backgroundColor: readerTheme === "night" ? "#272D25" : "#FFFFFF", borderWidth: active ? 1.5 : 1, borderColor: active ? "#829477" : (readerTheme === "night" ? "#3B4338" : "#E7E6DF") }}
+                  >
+                    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                      <Text numberOfLines={1} style={{ flex: 1, color: readerTheme === "night" ? "#F0F0EA" : "#252820", fontSize: 15, fontWeight: "700" }}>{option.sourceName}</Text>
+                      {active ? <Text style={{ color: "#829477", fontSize: 12, fontWeight: "700" }}>当前使用</Text> : switching ? <ActivityIndicator color="#718365" /> : <Text style={{ color: "#829477", fontSize: 13, fontWeight: "700" }}>选择此源 ›</Text>}
+                    </View>
+                    <Text numberOfLines={1} style={{ color: readerTheme === "night" ? "#C1C5BB" : "#55584F", fontSize: 13, marginTop: 7 }}>{option.summary.title}{option.summary.author ? ` · ${option.summary.author}` : ""}</Text>
+                    <Text style={{ color: readerTheme === "night" ? "#92988D" : "#8A8D83", fontSize: 12, marginTop: 6 }}>搜索耗时 {option.latencyMs} ms{option.summary.latestChapter ? ` · 最新章节：${option.summary.latestChapter}` : ""}</Text>
+                  </Pressable>
+                );
+              })}
+              {!sourcePickerLoading && sourcePickerOptions.length === 0 && <View style={{ paddingVertical: 38, alignItems: "center" }}><Text style={{ color: readerTheme === "night" ? "#A9ADA4" : "#77796F", fontSize: 14 }}>暂无匹配来源</Text></View>}
+              {switchingSourceId !== null && <Text style={{ color: readerTheme === "night" ? "#A9ADA4" : "#77796F", fontSize: 13, textAlign: "center", marginTop: 18 }}>正在切换来源并对齐阅读章节，请稍候…</Text>}
+            </ScrollView>
+          </SafeAreaView>
+        </Modal>
         {readerChromeVisible && <View style={styles.readerHeader}>
           <Pressable onPress={closeReader}><Text style={styles.backText}>‹ 返回</Text></Pressable>
-          <Pressable disabled={checkingSubscription} onPress={() => void scanCurrentBookSource(currentBook)}><Text style={[styles.headerAction, checkingSubscription && styles.disabledText]}>源</Text></Pressable>
-          {onlineReading && (
-            <Pressable disabled={checkingSubscription} onPress={() => { if (currentBook) void checkOnlineSubscription(currentBook, true); }}>
-              <Text style={[styles.headerAction, checkingSubscription && styles.disabledText]}>{checkingSubscription ? "检查中…" : "检查更新"}</Text>
-            </Pressable>
-          )}
+          <Pressable disabled={sourcePickerLoading || switchingSourceId !== null} onPress={() => void scanCurrentBookSource(currentBook)}><Text style={[styles.headerAction, (sourcePickerLoading || switchingSourceId !== null) && styles.disabledText]}>换源</Text></Pressable>
           <Pressable onPress={() => { setShowCatalog((value) => !value); setShowReaderSettings(false); }}>
             <Text style={styles.headerAction}>{showCatalog ? "返回正文" : "目录"}</Text>
           </Pressable>
