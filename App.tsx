@@ -19,7 +19,7 @@ import { getReadingParagraphIndex, getReadingScrollOffset, splitReadingText } fr
 import { getOrFetchChapterContent, prefetchNextChapters } from "./src/chapter-cache";
 import { normalizeReadingHistory, upsertReadingHistory, type ReadingHistoryEntry } from "./src/reading-history";
 import { buildSpeakerVoiceMap, splitTextForMultiVoice } from "./src/speaker-assignment";
-import { groupGeminiTtsParts, getGeminiVoiceName } from "./src/tts/gemini-request";
+import { groupGeminiTtsParts, getGeminiVoiceName, GeminiTtsRateLimitError } from "./src/tts/gemini-request";
 import { synthesizeGeminiTtsBatch } from "./src/tts/gemini-engine";
 import {
   getAudioPlaybackController,
@@ -2183,10 +2183,21 @@ export default function App() {
             : "Natural, expressive Mandarin Chinese character dialogue.",
         })));
         if (batches.length === 0) throw new Error("当前章节没有可朗读的正文。");
+        let terminalTtsError: Error | null = null;
         const generateBatch = async (batch: typeof batches[number]) => {
           const voiceIds = [...new Set(batch.map((part) => part.speakerId))];
           const voices = voiceIds.map((speakerId) => ({ speakerId, voice: getGeminiVoiceName(speakerId) }));
-          return synthesizeGeminiTtsBatch(batch, voices, apiKey, requestController.signal);
+          try {
+            return await synthesizeGeminiTtsBatch(batch, voices, apiKey, requestController.signal);
+          } catch (error) {
+            if (error instanceof GeminiTtsRateLimitError) {
+              // Stop sibling requests immediately; do not wait for the other batch
+              // before preventing any further Gemini requests in this chapter.
+              terminalTtsError = error;
+              requestController.abort();
+            }
+            throw error;
+          }
         };
 
         setTtsMessage(`Gemini 正在生成语音 · ${batches.length} 段`);
@@ -2256,7 +2267,8 @@ export default function App() {
         ttsAutoAdvanceReadyRef.current = false;
         controller.finishQueue();
         setTtsGenerating(false);
-        const message = error instanceof Error ? error.message : "Gemini 在线语音生成失败。";
+        const reportedError = terminalTtsError || error;
+        const message = reportedError instanceof Error ? reportedError.message : "Gemini 在线语音生成失败。";
         setTtsMessage(message);
         Alert.alert("Gemini 在线听书", message);
       } finally {
