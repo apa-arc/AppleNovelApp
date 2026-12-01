@@ -41,7 +41,7 @@ export function getMatchingReadingParagraphIndex(
   );
   const anchor = previous[Math.min(previous.length - 1, Math.max(0, Math.floor(previousParagraphIndex)))];
   if (!anchor) return fallback;
-  const normalize = (value: string) => value.replace(/\\s+/g, "").replace(/[，。！？、；：,.!?;:'\"“”‘’（）()【】\[\]《》<>…—-]/g, "");
+  const normalize = (value: string) => value.replace(/\s+/g, "").replace(/[，。！？、；：,.!?;:'\"“”‘’（）()【】\[\]《》<>…—-]/g, "");
   const normalizedAnchor = normalize(anchor);
   if (!normalizedAnchor) return fallback;
   const exact = next
