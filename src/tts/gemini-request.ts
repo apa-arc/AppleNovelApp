@@ -137,9 +137,16 @@ export function extractGeminiTtsAudio(payload: unknown): string | null {
   return null;
 }
 
+export class GeminiTtsRateLimitError extends Error {
+  constructor() {
+    super("Gemini 免费额度已用尽或触发限流（429）。已停止本章后续语音请求，不会自动切换付费接口。");
+    this.name = "GeminiTtsRateLimitError";
+  }
+}
+
 export function formatGeminiTtsHttpError(status: number, message = ""): Error {
   if (status === 429) {
-    return new Error("Gemini 免费额度已用尽或触发限流（429）。已停止本章后续语音请求，不会自动切换付费接口。");
+    return new GeminiTtsRateLimitError();
   }
   if (status === 401 || status === 403) {
     return new Error("Gemini API Key 无效，或当前密钥没有语音生成权限。请检查听书设置。");
