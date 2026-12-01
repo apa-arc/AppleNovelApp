@@ -2124,6 +2124,7 @@ export default function App() {
       const generationId = ++ttsGenerationIdRef.current;
       ttsRequestControllerRef.current?.abort();
       const requestController = new AbortController();
+      let terminalTtsError: Error | null = null;
       ttsRequestControllerRef.current = requestController;
       const controller = getAudioPlaybackController();
       controller.clearQueue();
@@ -2183,7 +2184,6 @@ export default function App() {
             : "Natural, expressive Mandarin Chinese character dialogue.",
         })));
         if (batches.length === 0) throw new Error("当前章节没有可朗读的正文。");
-        let terminalTtsError: Error | null = null;
         const generateBatch = async (batch: typeof batches[number]) => {
           const voiceIds = [...new Set(batch.map((part) => part.speakerId))];
           const voices = voiceIds.map((speakerId) => ({ speakerId, voice: getGeminiVoiceName(speakerId) }));
