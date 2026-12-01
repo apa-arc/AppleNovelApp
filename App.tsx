@@ -46,6 +46,7 @@ import {
   Animated,
   Easing,
   PanResponder,
+  Linking,
 } from "react-native";
 
 type Tab = "书架" | "搜索" | "源" | "我的";
@@ -77,6 +78,21 @@ const SOURCES_STORAGE_KEY = "@private_novel/sources_v1";
 const SUBSCRIPTION_URLS_STORAGE_KEY = "@private_novel/subscription_urls_v1";
 const BOOK_ALIAS_MAP_STORAGE_KEY = "@private_novel/book_alias_map_v1";
 const DEFAULT_SUBSCRIPTION_URL = "https://raw.githubusercontent.com/apa-arc/Novel-book-source-/main/subscription.json";
+function isNewerAppVersion(latest: string, current: string): boolean {
+  const parse = (value: string) => value.trim().replace(/^v/i, "").split(/[+-]/)[0].split(".").map((part) => {
+    const parsed = Number.parseInt(part, 10);
+    return Number.isFinite(parsed) ? parsed : 0;
+  });
+  const latestParts = parse(latest);
+  const currentParts = parse(current);
+  for (let index = 0; index < Math.max(latestParts.length, currentParts.length); index += 1) {
+    const latestPart = latestParts[index] || 0;
+    const currentPart = currentParts[index] || 0;
+    if (latestPart !== currentPart) return latestPart > currentPart;
+  }
+  return false;
+}
+
 function formatTtsTime(value: number): string {
   const seconds = Math.max(0, Math.floor(Number.isFinite(value) ? value : 0));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
@@ -322,52 +338,107 @@ export default function App() {
   const [appUpdateStatus, setAppUpdateStatus] = useState("尚未检查");
   const [appUpdateCheckedAt, setAppUpdateCheckedAt] = useState<number | null>(null);
   const [appUpdateDismissed, setAppUpdateDismissed] = useState(false);
+  const [appReleaseAvailable, setAppReleaseAvailable] = useState(false);
+  const [appReleaseVersion, setAppReleaseVersion] = useState<string | null>(null);
+  const [appReleaseUrl, setAppReleaseUrl] = useState<string | null>(null);
   const appUpdateOperationRef = useRef(false);
 
   const checkForAppUpdate = async (silent = false) => {
     if (__DEV__) {
-      setAppUpdateStatus("开发预览模式暂不支持在线热更新检查");
-      return;
-    }
-    if (!Updates.isEnabled) {
-      setAppUpdateStatus("更新服务尚未完成云端配置；完成首次正式构建后即可启用");
+      setAppUpdateStatus("开发预览模式暂不支持在线更新检查");
       return;
     }
     if (appUpdateOperationRef.current) return;
     appUpdateOperationRef.current = true;
     setAppUpdateBusy(true);
-    if (!silent) setAppUpdateStatus("正在连接更新服务器…");
+    if (!silent) setAppUpdateStatus("正在检查 OTA 热更新和 GitHub 正式版本…");
+
+    let releaseMessage = "";
+    let otaMessage = "";
+    let foundRelease = false;
+    let foundOta = false;
+    const currentVersion = Constants.expoConfig?.version || "0.0.0";
+
     try {
-      const result = await Updates.checkForUpdateAsync();
-      setAppUpdateCheckedAt(Date.now());
-      if (result.isAvailable) {
-        setAppUpdateAvailable(true);
+      const releaseResponse = await fetch("https://api.github.com/repos/apa-arc/AppleNovelApp/releases/latest", {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "Cache-Control": "no-cache",
+        },
+      });
+      if (!releaseResponse.ok) {
+        throw new Error(`GitHub 正式版本检查失败（HTTP ${releaseResponse.status}）`);
+      }
+      const release = await releaseResponse.json() as {
+        tag_name?: string;
+        html_url?: string;
+        draft?: boolean;
+        prerelease?: boolean;
+      };
+      const latestVersion = (release.tag_name || "").replace(/^v/i, "");
+      if (!release.draft && !release.prerelease && latestVersion && isNewerAppVersion(latestVersion, currentVersion) && release.html_url) {
+        foundRelease = true;
+        setAppReleaseAvailable(true);
+        setAppReleaseVersion(latestVersion);
+        setAppReleaseUrl(release.html_url);
         setAppUpdateDismissed(false);
-        if (silent) {
-          setAppUpdateStatus("发现新版本，正在后台下载…");
-          const downloaded = await Updates.fetchUpdateAsync();
-          if (downloaded.isNew) {
-            setAppUpdateDownloaded(true);
-            setAppUpdateAvailable(false);
-            setAppUpdateStatus("更新已在后台下载完成。你可以立即重启应用，或稍后再应用。");
+        releaseMessage = `发现正式版 v${latestVersion}（当前 v${currentVersion}），需要下载 IPA 并重新安装`;
+      } else {
+        setAppReleaseAvailable(false);
+        setAppReleaseVersion(latestVersion || null);
+        setAppReleaseUrl(release.html_url || null);
+        releaseMessage = latestVersion
+          ? `正式版已是最新（v${latestVersion}）`
+          : "GitHub 暂无可用正式版本信息";
+      }
+    } catch (error) {
+      releaseMessage = error instanceof Error ? error.message : "GitHub 正式版本检查失败";
+    }
+
+    try {
+      if (Updates.isEnabled) {
+        const result = await Updates.checkForUpdateAsync();
+        if (result.isAvailable) {
+          foundOta = true;
+          setAppUpdateAvailable(true);
+          setAppUpdateDismissed(false);
+          if (silent) {
+            setAppUpdateStatus("发现 OTA 热更新，正在后台下载…");
+            const downloaded = await Updates.fetchUpdateAsync();
+            if (downloaded.isNew) {
+              setAppUpdateDownloaded(true);
+              setAppUpdateAvailable(false);
+              otaMessage = "OTA 热更新已下载，重启应用即可应用";
+            } else {
+              otaMessage = "检测到 OTA 更新，但没有新的更新内容";
+            }
           } else {
-            setAppUpdateStatus("发现更新，但暂时没有可下载的新内容。");
+            setAppUpdateDownloaded(false);
+            otaMessage = "发现可直接应用的 OTA 热更新";
           }
         } else {
+          setAppUpdateAvailable(false);
           setAppUpdateDownloaded(false);
-          setAppUpdateStatus("发现可用更新。你可以现在下载，也可以稍后更新。");
+          otaMessage = "当前安装包没有匹配的 OTA 热更新";
         }
       } else {
-        setAppUpdateAvailable(false);
-        setAppUpdateDownloaded(false);
-        setAppUpdateStatus("当前已是最新版本");
+        otaMessage = "当前安装包未启用 OTA 热更新";
       }
-    } catch {
-      setAppUpdateStatus("更新检查或后台下载失败，当前版本仍可继续使用。回到前台后会再次尝试。");
-    } finally {
-      appUpdateOperationRef.current = false;
-      setAppUpdateBusy(false);
+    } catch (error) {
+      otaMessage = error instanceof Error ? `OTA 检查失败：${error.message}` : "OTA 检查失败";
     }
+
+    setAppUpdateCheckedAt(Date.now());
+    if (foundRelease || foundOta) {
+      setAppUpdateDismissed(false);
+      setAppUpdateStatus([releaseMessage, otaMessage].filter(Boolean).join("；"));
+    } else {
+      setAppUpdateStatus([releaseMessage, otaMessage].filter(Boolean).join("；") || "检查完成，未发现更新");
+    }
+
+    appUpdateOperationRef.current = false;
+    setAppUpdateBusy(false);
   };
 
   const downloadAppUpdate = async () => {
@@ -2874,6 +2945,13 @@ export default function App() {
               {appUpdateBusy ? <ActivityIndicator color="#65745D" /> : null}
             </View>
             <Text style={styles.updateStatus}>{appUpdateStatus}</Text>
+            {appReleaseAvailable && appReleaseUrl ? (
+              <Pressable style={styles.forceUpdateRetry} onPress={() => {
+                void Linking.openURL(appReleaseUrl).catch(() => setAppUpdateStatus("无法打开 GitHub 正式版页面，请检查网络后重试"));
+              }}>
+                <Text style={styles.forceUpdateRetryText}>下载正式版 IPA（v{appReleaseVersion}）</Text>
+              </Pressable>
+            ) : null}
             {appUpdateCheckedAt ? <Text style={styles.updateTime}>上次检查：{new Date(appUpdateCheckedAt).toLocaleString()}</Text> : null}
             {appUpdateDownloaded ? (
               <Pressable style={styles.updatePrimaryButton} onPress={applyAppUpdate}>
@@ -2911,7 +2989,7 @@ export default function App() {
       </View>
 
       <Modal
-        visible={(appUpdateAvailable || appUpdateDownloaded) && !appUpdateDismissed}
+        visible={(appUpdateAvailable || appUpdateDownloaded || appReleaseAvailable) && !appUpdateDismissed}
         animationType="fade"
         transparent
         statusBarTranslucent
@@ -2925,7 +3003,7 @@ export default function App() {
               <Text style={styles.forceUpdateIconText}>↑</Text>
             </View>
             <Text style={styles.forceUpdateTitle}>发现新版本</Text>
-            <Text style={styles.forceUpdateSubtitle}>私人小说发现了一个可用更新</Text>
+            <Text style={styles.forceUpdateSubtitle}>已分别检查 OTA 热更新和 GitHub 正式 IPA 版本</Text>
             <View style={styles.forceUpdateNotice}>
               <Text style={styles.forceUpdateNoticeText}>
                 {appUpdateDownloaded
@@ -2933,6 +3011,13 @@ export default function App() {
                   : appUpdateStatus}
               </Text>
             </View>
+            {appReleaseAvailable && appReleaseUrl ? (
+              <Pressable style={styles.forceUpdateButton} onPress={() => {
+                void Linking.openURL(appReleaseUrl).catch(() => setAppUpdateStatus("无法打开 GitHub 正式版页面，请检查网络后重试"));
+              }}>
+                <Text style={styles.forceUpdateButtonText}>下载正式版 IPA（v{appReleaseVersion}）</Text>
+              </Pressable>
+            ) : null}
             {appUpdateBusy ? (
               <View style={styles.forceUpdateProgress}>
                 <ActivityIndicator size="small" color="#FFFFFF" />
@@ -2940,13 +3025,13 @@ export default function App() {
               </View>
             ) : appUpdateDownloaded ? (
               <Pressable style={styles.forceUpdateButton} onPress={applyAppUpdate}>
-                <Text style={styles.forceUpdateButtonText}>立即重启并更新</Text>
+                <Text style={styles.forceUpdateButtonText}>立即重启并应用 OTA</Text>
               </Pressable>
-            ) : (
+            ) : appUpdateAvailable ? (
               <Pressable style={styles.forceUpdateButton} onPress={downloadAppUpdate}>
-                <Text style={styles.forceUpdateButtonText}>下载并安装更新</Text>
+                <Text style={styles.forceUpdateButtonText}>下载并安装 OTA 热更新</Text>
               </Pressable>
-            )}
+            ) : null}
             {!appUpdateBusy && !appUpdateDownloaded ? (
               <Pressable style={styles.forceUpdateRetry} onPress={() => void checkForAppUpdate(false)}>
                 <Text style={styles.forceUpdateRetryText}>重新检查更新</Text>
