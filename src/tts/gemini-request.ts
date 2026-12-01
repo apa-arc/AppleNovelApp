@@ -82,8 +82,8 @@ export function buildGeminiTtsRequest(
       : { voice };
   });
   const input = speakerIds.length > 1
-    ? "TTS the following Mandarin Chinese audiobook passage. Use the configured voice for each speaker label, keep the voices distinct, and read the lines in order without speaking the labels. Narration should be clear and natural; dialogue should be expressive.\\n\\n"
-      + cleanParts.map((part) => `${speakerNames.get(part.speakerId)}: ${part.text.trim()}`).join("\\n")
+    ? "TTS the following Mandarin Chinese audiobook passage. Use the configured voice for each speaker label, keep the voices distinct, and read the lines in order without speaking the labels. Narration should be clear and natural; dialogue should be expressive.\n\n"
+      + cleanParts.map((part) => `${speakerNames.get(part.speakerId)}: ${part.text.trim()}`).join("\n")
     : cleanParts.map((part) => part.text.trim()).join("");
   return {
     model: GEMINI_TTS_MODEL_ID,
