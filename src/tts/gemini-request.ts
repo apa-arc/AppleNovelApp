@@ -1,4 +1,4 @@
-export const GEMINI_TTS_MODEL_ID = "gemini-3.8-flash-tts";
+export const GEMINI_TTS_MODEL_ID = "gemini-3.1-flash-tts-preview";
 export const GEMINI_TTS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions";
 
 export const GEMINI_PREBUILT_VOICES = [
@@ -27,21 +27,14 @@ export interface GeminiTtsVoice {
 
 export interface GeminiTtsRequest {
   model: string;
-  input: Array<{ type: "user_input"; content: Array<{
-    type: "text";
-    text: string;
-    annotations: Array<{ type: "speech_metadata"; speaker?: string; style?: string }>;
-  }> }>;
+  input: string;
   response_format: { type: "audio" };
   generation_config: {
-    speech_config:
-      | Array<{ voice: string }>
-      | { speakers: Array<{ speaker: string; voice: string }> };
+    speech_config: Array<{ speaker?: string; voice: string }>;
   };
 }
 
-
-/** Split narration into requests with at most two distinct voices and bounded text size. */
+/** Keep requests small enough for stable long-form playback while using the low-latency 3.1 TTS model. */
 export function groupGeminiTtsParts(parts: GeminiTtsPart[], maxCharacters = 1400): GeminiTtsPart[][] {
   const groups: GeminiTtsPart[][] = [];
   const limit = Math.max(1, Math.floor(maxCharacters));
@@ -84,29 +77,19 @@ export function buildGeminiTtsRequest(
   const configuredVoices = speakerIds.map((speakerId) => {
     const voice = voiceMap.get(speakerId);
     if (!voice) throw new Error("缺少角色音色配置。");
-    return { speakerId, voice };
+    return speakerIds.length > 1
+      ? { speaker: speakerNames.get(speakerId) as string, voice }
+      : { voice };
   });
-  const content = cleanParts.map((part) => ({
-    type: "text" as const,
-    text: part.text.trim(),
-    annotations: [{
-      type: "speech_metadata" as const,
-      ...(speakerIds.length > 1 ? { speaker: speakerNames.get(part.speakerId) } : {}),
-      ...(part.style ? { style: part.style } : {}),
-    }],
-  }));
+  const input = speakerIds.length > 1
+    ? "TTS the following Mandarin Chinese audiobook passage. Use the configured voice for each speaker label, keep the voices distinct, and read the lines in order without speaking the labels. Narration should be clear and natural; dialogue should be expressive.\\n\\n"
+      + cleanParts.map((part) => `${speakerNames.get(part.speakerId)}: ${part.text.trim()}`).join("\\n")
+    : cleanParts.map((part) => part.text.trim()).join("");
   return {
     model: GEMINI_TTS_MODEL_ID,
-    input: [{ type: "user_input", content }],
+    input,
     response_format: { type: "audio" },
-    generation_config: {
-      speech_config: speakerIds.length > 1
-        ? { speakers: configuredVoices.map(({ speakerId, voice }) => ({
-            speaker: speakerNames.get(speakerId) as string,
-            voice,
-          })) }
-        : [{ voice: configuredVoices[0].voice }],
-    },
+    generation_config: { speech_config: configuredVoices },
   };
 }
 
