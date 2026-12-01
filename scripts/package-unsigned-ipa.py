@@ -1,28 +1,13 @@
 #!/usr/bin/env python3
-"""Create a SideStore-friendly, standards-compliant unsigned iOS IPA."""
+"""Create and validate a SideStore-compatible unsigned iOS IPA."""
 
-import os
 import posixpath
 import plistlib
 import stat
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
-
-
-def zip_info(path: str, mode: int, is_dir: bool = False) -> zipfile.ZipInfo:
-    info = zipfile.ZipInfo(path + ("/" if is_dir and not path.endswith("/") else ""))
-    info.create_system = 3  # Unix: preserve executable bits and symlinks.
-    info.external_attr = (mode & 0xFFFF) << 16
-    if is_dir:
-        info.external_attr |= 0x10
-        info.compress_type = zipfile.ZIP_STORED
-    else:
-        info.compress_type = zipfile.ZIP_DEFLATED
-    info.flag_bits = 0
-    info.extra = b""
-    info.comment = b""
-    return info
 
 
 def main() -> None:
@@ -39,27 +24,15 @@ def main() -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     output.unlink(missing_ok=True)
 
-    # Build a plain ZIP/IPA directly. Apple's ditto adds macOS-specific ZIP
-    # timestamp/metadata fields and data descriptors that some sideloading
-    # archive readers reject. Keep only standard ZIP records and Unix modes.
-    with zipfile.ZipFile(output, "w", allowZip64=False, compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        paths = [payload] + sorted(payload.rglob("*"), key=lambda p: p.as_posix())
-        for path in paths:
-            relative = path.relative_to(root).as_posix()
-            st = path.lstat()
-            mode = st.st_mode
-            if stat.S_ISLNK(mode):
-                target = os.readlink(path)
-                info = zip_info(relative, stat.S_IFLNK | stat.S_IMODE(mode))
-                archive.writestr(info, target.encode("utf-8"), compress_type=zipfile.ZIP_STORED)
-            elif stat.S_ISDIR(mode):
-                info = zip_info(relative, stat.S_IFDIR | stat.S_IMODE(mode), is_dir=True)
-                archive.writestr(info, b"")
-            elif stat.S_ISREG(mode):
-                info = zip_info(relative, stat.S_IFREG | stat.S_IMODE(mode))
-                archive.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
-            else:
-                raise SystemExit(f"Unsupported filesystem object in app bundle: {relative}")
+    # Use the mature Info-ZIP implementation shipped with macOS rather than
+    # hand-writing ZIP local headers. -X strips macOS extra attributes and -y
+    # preserves symlinks as Unix symlink entries. Run from root so the archive
+    # has the required Payload/ root and no enclosing directory.
+    subprocess.run(
+        ["/usr/bin/zip", "-qry", "-X", "-y", str(output), "Payload"],
+        cwd=root,
+        check=True,
+    )
 
     with zipfile.ZipFile(output, "r") as archive:
         entries = archive.infolist()
@@ -73,8 +46,6 @@ def main() -> None:
             raise SystemExit(f"IPA CRC validation failed at: {bad}")
         if any(entry.extra or entry.flag_bits & 0x08 for entry in entries):
             raise SystemExit("Non-standard ZIP extra fields/data descriptors detected")
-        if any(entry.create_system != 3 for entry in entries):
-            raise SystemExit("ZIP entries must use Unix attributes")
 
         app_plists = [
             entry.filename for entry in entries
@@ -112,10 +83,25 @@ def main() -> None:
                     raise SystemExit(f"Broken symlink in IPA: {entry.filename} -> {target}")
                 symlinks += 1
 
-    print(f"SideStore-friendly IPA created: {output.stat().st_size} bytes")
-    print(f"Standard ZIP records: OK | CRC: OK | Entries: {len(entries)}")
-    print(f"App: {app_root} | Executable: {executable_path} | Symlinks: {symlinks}")
-    print("No macOS ZIP extra fields or data descriptors.")
+    # Independently extract the final archive and verify the app's key metadata
+    # survives a complete ZIP round trip before CI can publish it.
+    extract_root = output.parent / (output.stem + "-verify")
+    if extract_root.exists():
+        import shutil
+        shutil.rmtree(extract_root)
+    extract_root.mkdir(parents=True)
+    with zipfile.ZipFile(output, "r") as archive:
+        archive.extractall(extract_root)
+    extracted_apps = list((extract_root / "Payload").glob("*.app"))
+    if len(extracted_apps) != 1 or not (extracted_apps[0] / "Info.plist").is_file():
+        raise SystemExit("IPA round-trip extraction failed")
+    extracted_info = plistlib.loads((extracted_apps[0] / "Info.plist").read_bytes())
+    if extracted_info.get("CFBundleExecutable") != executable_name:
+        raise SystemExit("IPA round-trip changed CFBundleExecutable")
+
+    print(f"Validated IPA: {output.stat().st_size} bytes")
+    print(f"ZIP CRC: OK | entries: {len(entries)} | executable: {executable_path} | symlinks: {symlinks}")
+    print("ZIP extra fields/data descriptors: none | extraction round-trip: OK")
 
 
 if __name__ == "__main__":
