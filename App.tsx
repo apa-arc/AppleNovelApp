@@ -2192,24 +2192,46 @@ export default function App() {
         setTtsMessage(`Gemini 正在生成语音 · ${batches.length} 段`);
         const initialCount = Math.min(1, batches.length);
         const initialTracks = [];
-        for (let index = 0; index < initialCount; index += 1) {
-          if (generationId !== ttsGenerationIdRef.current) return;
-          const uri = await generateBatch(batches[index]);
-          if (generationId !== ttsGenerationIdRef.current) return;
-          initialTracks.push({
-            uri,
-            bookTitle: currentBook.title,
-            chapterTitle: activeChapter.title,
-            segmentIndex: index,
-          });
-          setTtsProgress(Math.round(((index + 1) / batches.length) * 100));
-        }
+        // Start generating the next segment while the first segment is being synthesized.
+        // Keep at most two requests in flight to avoid aggressively hitting free-tier limits.
+        const firstBatchPromise = generateBatch(batches[0]);
+        const secondBatchPromise = batches.length > 1
+          ? generateBatch(batches[1]).then(
+              (uri) => ({ uri }),
+              (error) => ({ error }),
+            )
+          : null;
+        if (generationId !== ttsGenerationIdRef.current) return;
+        const firstUri = await firstBatchPromise;
+        if (generationId !== ttsGenerationIdRef.current) return;
+        initialTracks.push({
+          uri: firstUri,
+          bookTitle: currentBook.title,
+          chapterTitle: activeChapter.title,
+          segmentIndex: 0,
+        });
+        setTtsProgress(Math.round((1 / batches.length) * 100));
         await controller.start(initialTracks);
         if (generationId !== ttsGenerationIdRef.current) return;
         controller.setSpeed(ttsSpeed);
-        setTtsMessage(`已识别 ${Object.keys(speakerMap).length} 位角色，Gemini 正在准备后续语音`);
+        setTtsMessage(`已识别 ${Object.keys(speakerMap).length} 位角色，正在并行准备后续语音`);
 
-        for (let offset = initialCount; offset < batches.length; offset += 2) {
+        let nextOffset = initialCount;
+        if (secondBatchPromise) {
+          const secondResult = await secondBatchPromise;
+          if ("error" in secondResult) throw secondResult.error;
+          if (generationId !== ttsGenerationIdRef.current) return;
+          controller.append([{
+            uri: secondResult.uri,
+            bookTitle: currentBook.title,
+            chapterTitle: activeChapter.title,
+            segmentIndex: 1,
+          }]);
+          setTtsProgress(Math.round((2 / batches.length) * 100));
+          nextOffset = 2;
+        }
+
+        for (let offset = nextOffset; offset < batches.length; offset += 2) {
           if (generationId !== ttsGenerationIdRef.current) return;
           const indices = [offset, offset + 1].filter((index) => index < batches.length);
           const uris = await Promise.all(indices.map((index) => generateBatch(batches[index])));
