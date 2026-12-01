@@ -12,12 +12,12 @@ test("builds a single-speaker Mandarin narration request", () => {
     [{ text: "夜色渐深。", speakerId: 3 }],
     [{ speakerId: 3, voice: "Kore" }],
   );
-  assert.equal(request.model, "gemini-3.8-flash-tts");
+  assert.equal(request.model, "gemini-3.1-flash-tts-preview");
   assert.deepEqual(request.generation_config.speech_config, [{ voice: "Kore" }]);
-  assert.equal(request.input[0].content[0].text, "夜色渐深。");
+  assert.equal(request.input, "夜色渐深。");
 });
 
-test("builds two-speaker dialogue with stable speaker annotations", () => {
+test("builds two-speaker dialogue with explicit speaker labels and stable voice mapping", () => {
   const request = buildGeminiTtsRequest(
     [
       { text: "你来了。", speakerId: 3, style: "calm" },
@@ -28,15 +28,13 @@ test("builds two-speaker dialogue with stable speaker annotations", () => {
       { speakerId: 58, voice: "Puck" },
     ],
   );
-  assert.deepEqual(request.generation_config.speech_config, {
-    speakers: [
-      { speaker: "Speaker1", voice: "Kore" },
-      { speaker: "Speaker2", voice: "Puck" },
-    ],
-  });
-  assert.equal(request.input[0].content[0].annotations[0].speaker, "Speaker1");
-  assert.equal(request.input[0].content[0].annotations[0].style, "calm");
-  assert.equal(request.input[0].content[1].annotations[0].speaker, "Speaker2");
+  assert.deepEqual(request.generation_config.speech_config, [
+    { speaker: "Speaker1", voice: "Kore" },
+    { speaker: "Speaker2", voice: "Puck" },
+  ]);
+  assert.match(request.input, /Speaker1: 你来了。/);
+  assert.match(request.input, /Speaker2: 我一直在等你。/);
+  assert.match(request.input, /不读出说话人标签/);
 });
 
 test("rejects more than two speakers in a single request", () => {
