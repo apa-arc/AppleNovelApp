@@ -27,7 +27,8 @@ on:
           - "1.2.0"
           - "1.2.1"
           - "1.2.2"
-        default: "1.2.2"
+          - "1.2.3"
+        default: "1.2.3"
       publish_release:
         description: Publish a public GitHub Release (requires main branch)
         required: true
@@ -52,7 +53,7 @@ jobs:
 
       - name: Restrict release builds to their version branch
         env:
-          RELEASE_VERSION: ${{ inputs.release_version || '1.2.2' }}
+          RELEASE_VERSION: ${{ inputs.release_version || '1.2.3' }}
           PUBLISH_RELEASE: ${{ github.event_name == 'push' || inputs.publish_release }}
         run: |
           if [ "$PUBLISH_RELEASE" = "true" ]; then
@@ -256,12 +257,11 @@ jobs:
           body: |
             AppleNovelApp ${{ steps.app-version.outputs.version }} 正式版。
 
-            - Gemini 在线多角色听书与全屏播放器，返回阅读页不中断播放
-            - Gemini API Key 仅保存在 iOS 安全钥匙串，429 时停止后续请求
-            - 搜索页自动补全海报并持久化缓存，书架与详情页共用缓存
-            - 订阅源升级为 12 个正文源与 1 个推广名别名库
-            - 推广名统一规范化，别名命中后跨启用书源搜索
-            - QQ 阅读公开目录仅作为严格匹配的封面回退
+            - 阅读页移除「检查更新」，新增当前小说专属的「换源」页面，可扫描已启用书源并由用户选择
+            - 换源后保存当前书籍来源、目录、章节与阅读位置，尽量按正文段落对齐
+            - Gemini 在线多角色听书保持现有模型与 API 请求格式，第一段播放时并行预生成下一段
+            - Gemini HTTP 429 立即停止本章后续请求，不自动重试或切换付费接口
+            - Gemini API Key 继续保存在 iOS 安全钥匙串，保留角色音色映射与后台播放能力
             - IPA 使用 macOS Info-ZIP（-X -y）封装，保留 Unix 可执行权限与符号链接，并检查 ZIP CRC、目录结构及解压回读
             - IPA 为未签名构建产物，安装前由 SideStore 按其签名流程处理；SideStore 实机导入仍需用户端验证
             - Production OTA 通过独立工作流发布，并按 fingerprint runtime 校验兼容性
