@@ -62,8 +62,13 @@ const replacement = `async function extractNpmTarballAsync(stream, props) {
   const { cwd, strip, name, fileList = [], filter } = props;
   await require("fs").promises.mkdir(cwd, { recursive: true });
   const hash = require("crypto").createHash(props.checksumAlgorithm ?? "md5");
-  const transformStream = new (require("stream").PassThrough)();
-  transformStream.on("data", (chunk) => hash.update(chunk));
+  const transformStream = new (require("stream").Transform)({
+    transform(chunk, encoding, callback) {
+      hash.update(chunk);
+      callback(null, chunk);
+    },
+  });
+  stream.pipe(transformStream);
   const renameEntry = require("./createFileTransform").createEntryResolver(name);
   await require("tar").extract({
     input: transformStream,
