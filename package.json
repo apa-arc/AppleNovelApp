@@ -3,7 +3,8 @@
   "version": "1.2.3",
   "private": true,
   "main": "node_modules/expo/AppEntry.js",
-  "scripts": {\n    "postinstall": "node scripts/patch-expo-tar-v8.js",
+  "scripts": {
+    "postinstall": "node scripts/patch-expo-tar-v8.js",
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
