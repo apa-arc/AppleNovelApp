@@ -11,6 +11,7 @@ on:
       - "app.json"
       - "app.config.js"
       - "package.json"
+      - "scripts/patch-expo-tar-v8.js"
       - ".github/workflows/build-unsigned-ipa.yml"
   workflow_dispatch:
     inputs:
