@@ -63,7 +63,7 @@ const checksumReturn = source.indexOf('return hash.digest(', start);
 if (checksumReturn < 0) {
   throw new Error('Cannot locate Expo CLI tarball checksum return; refusing to patch.');
 }
-const closingBrace = source.indexOf('\\n}', checksumReturn);
+const closingBrace = source.indexOf('\n}', checksumReturn);
 if (closingBrace < 0) {
   throw new Error('Cannot locate end of Expo CLI tarball extraction function; refusing to patch.');
 }
